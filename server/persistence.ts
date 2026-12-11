@@ -7,7 +7,7 @@ import path from 'node:path';
  * The temporary file is created beside the destination so rename stays on the
  * same filesystem and is atomic on supported filesystems.
  */
-export function writeDatabaseAtomically(filePath: string, contents: string): void {
+export function writeDatabaseAtomically(filePath: string, contents: string, onFailure?: () => void): void {
   const directory = path.dirname(filePath);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
 
@@ -30,6 +30,7 @@ export function writeDatabaseAtomically(filePath: string, contents: string): voi
       try { fs.closeSync(fileDescriptor); } catch { /* Preserve the original error. */ }
     }
     try { fs.unlinkSync(tempPath); } catch { /* The temp file may not have been created or renamed. */ }
+    try { onFailure?.(); } catch { /* Preserve the original persistence error. */ }
     throw error;
   }
 }
