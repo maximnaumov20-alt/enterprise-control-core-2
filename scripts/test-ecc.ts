@@ -127,12 +127,17 @@ async function assertLegacyDemoAccountsMigrateWithBackup(tsxBin: string) {
   const legacyDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-legacy-migration-'));
   const dbFile = path.join(legacyDataDir, 'ecc_store.json');
   const now = new Date().toISOString();
+  const [legacyAdminHash, legacyEditorHash, legacyViewerHash] = await Promise.all([
+    hashPassword('LegacyAdminPassword123!'),
+    hashPassword('LegacyEditorPassword123!'),
+    hashPassword('LegacyViewerPassword123!')
+  ]);
   const legacyDatabase = {
     organizations: [{ id: 1, name: 'Legacy Test Organization', created_at: now }],
     users: [
-      { id: 1, organization_id: 1, email: 'admin@example.com', full_name: 'Old Admin', password_hash: hashPassword('LegacyAdminPassword123!'), role: 'admin', is_active: true, token_version: 1, version: 1, created_at: now },
-      { id: 2, organization_id: 1, email: 'editor@example.com', full_name: 'Old Editor', password_hash: hashPassword('LegacyEditorPassword123!'), role: 'editor', is_active: true, token_version: 1, version: 1, created_at: now },
-      { id: 3, organization_id: 1, email: 'viewer@example.com', full_name: 'Old Viewer', password_hash: hashPassword('LegacyViewerPassword123!'), role: 'viewer', is_active: true, token_version: 1, version: 1, created_at: now }
+      { id: 1, organization_id: 1, email: 'admin@example.com', full_name: 'Old Admin', password_hash: legacyAdminHash, role: 'admin', is_active: true, token_version: 1, version: 1, created_at: now },
+      { id: 2, organization_id: 1, email: 'editor@example.com', full_name: 'Old Editor', password_hash: legacyEditorHash, role: 'editor', is_active: true, token_version: 1, version: 1, created_at: now },
+      { id: 3, organization_id: 1, email: 'viewer@example.com', full_name: 'Old Viewer', password_hash: legacyViewerHash, role: 'viewer', is_active: true, token_version: 1, version: 1, created_at: now }
     ],
     departments: [],
     employees: [],
@@ -259,11 +264,11 @@ async function runTests() {
   assertAtomicDatabasePersistence();
   console.log('✓ Atomic database persistence replaces complete snapshots and propagates write failures.');
 
-  assert.equal(verifyPassword('legacy-password', 'legacy-password'), false,
+  assert.equal(await verifyPassword('legacy-password', 'legacy-password'), false,
     'Legacy plaintext password values must never authenticate.');
-  const passwordHash = hashPassword('StrongTestPassword123!');
-  assert.equal(verifyPassword('StrongTestPassword123!', passwordHash), true);
-  assert.equal(verifyPassword('WrongPassword123!', passwordHash), false);
+  const passwordHash = await hashPassword('StrongTestPassword123!');
+  assert.equal(await verifyPassword('StrongTestPassword123!', passwordHash), true);
+  assert.equal(await verifyPassword('WrongPassword123!', passwordHash), false);
   await assertMissingBootstrapFailsClosed(tsxBin);
   await assertCorruptDatabaseFailsClosed(tsxBin);
   await assertLegacyDemoAccountsMigrateWithBackup(tsxBin);
