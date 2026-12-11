@@ -59,6 +59,13 @@ while IFS= read -r ENTRY; do
   esac
 done < <(tar -tzf "$WORK/backup.tar.gz")
 
+if tar -tvzf "$WORK/backup.tar.gz" | awk '$1 !~ /^[-d]/ { bad = 1 } END { exit bad }'; then
+  :
+else
+  echo "Backup archive contains a link or special file; refusing extraction." >&2
+  exit 1
+fi
+
 tar --no-same-owner -xzf "$WORK/backup.tar.gz" -C "$STAGING"
 [ -f "$STAGING/ecc_store.json" ] || { echo "Archive does not contain ecc_store.json at its root." >&2; exit 1; }
 node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$STAGING/ecc_store.json"
