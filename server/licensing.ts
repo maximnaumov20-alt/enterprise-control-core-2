@@ -476,7 +476,7 @@ export function buildSanitizedSupportBundle(params: {
     api: number;
     error_4xx: number;
     error_5xx: number;
-    rate_limit_blocks: number;
+    rate_limit_blocks: number | null;
     avg_duration_ms: number;
     p95_duration_ms: number;
   };
