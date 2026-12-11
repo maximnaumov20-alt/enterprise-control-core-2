@@ -860,7 +860,7 @@ function authenticate(req: express.Request, res: express.Response, next: express
 
 // --- API ENDPOINTS ---
 
-// Login Rate Limiter (fixed window per client IP, ignoring untrusted X-Forwarded-For)
+// Login rate limiter uses the TCP peer address. Do not trust caller-supplied proxy headers here.
 interface RateLimitBucket {
   attempts: number;
   resetAt: number;
@@ -892,10 +892,9 @@ const DUMMY_PASSWORD_HASH = 'scrypt:00112233445566778899aabbccddeeff:0404f34da1d
 // Auth Login
 app.post('/api/v1/auth/token', async (req, res, next) => {
   try {
-  const realIpHeader = req.headers['x-real-ip'];
-  const clientIp = (typeof realIpHeader === 'string' && realIpHeader.trim())
-    ? realIpHeader.trim()
-    : (req.socket.remoteAddress || 'unknown');
+  // X-Real-IP and X-Forwarded-For are caller-controlled unless a trusted-proxy
+  // boundary is explicitly configured. Use the actual TCP peer for this limiter.
+  const clientIp = req.socket.remoteAddress || 'unknown';
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const rawEmail = typeof body.username === 'string' ? body.username : body.email;
   const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
@@ -2894,7 +2893,7 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
     },
     {
       id: 'rate_limit',
-      label: 'Ограничение попыток входа по X-Real-IP',
+      label: 'Ограничение попыток входа по адресу TCP-соединения',
       status: 'pass',
       detail: `${AUTH_RATE_LIMIT_MAX} попыток / ${AUTH_RATE_LIMIT_WINDOW_SECONDS} сек`
     },
@@ -2959,7 +2958,7 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
     readiness_checks,
     security_posture: [
       { id: 'headers', label: 'HTTP Security Headers (CSP, X-Frame-Options, nosniff, Referrer-Policy)', status: 'active' },
-      { id: 'rate_limit', label: `Защита входа от перебора паролей (${AUTH_RATE_LIMIT_MAX} попыток / ${AUTH_RATE_LIMIT_WINDOW_SECONDS} сек, X-Real-IP)`, status: 'active' },
+      { id: 'rate_limit', label: `Защита входа от перебора паролей (${AUTH_RATE_LIMIT_MAX} попыток / ${AUTH_RATE_LIMIT_WINDOW_SECONDS} сек, адрес TCP-соединения)`, status: 'active' },
       { id: 'token_revocation', label: `Короткие токены (${ACCESS_TOKEN_MINUTES} мин) и отзыв по token_version`, status: 'active' },
       { id: 'optimistic_locking', label: 'Оптимистическая блокировка версий и атомарный bulk-update', status: 'active' },
       { id: 'backup_sha256', label: 'Проверка контрольной суммы резервной копии SHA-256 до восстановления', status: 'active' },
