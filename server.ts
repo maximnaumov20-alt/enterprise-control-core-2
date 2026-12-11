@@ -3188,6 +3188,13 @@ app.use('/api/*', (_req, res) => {
   res.status(404).json({ detail: 'Маршрут API не найден' });
 });
 
+// Persistence and other synchronous route failures must never look like successful API writes.
+app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);
+  console.error('Unhandled request error:', err);
+  res.status(500).json({ detail: 'Внутренняя ошибка сервера. Результат операции не подтверждён.' });
+});
+
 // --- VITE DEV OR STATIC SERVING ---
 async function startServer() {
   if (process.env.ECC_DISABLE_VITE === 'true') {
