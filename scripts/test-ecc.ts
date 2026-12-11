@@ -368,7 +368,9 @@ async function assertTenantIsolation(tsxBin: string) {
       ECC_DATA_DIR: tenantDataDir,
       ECC_DISABLE_VITE: 'true',
       ECC_SECRET_KEY: 'ecc-tenant-isolation-test-secret-key-at-least-32-bytes',
-      ECC_LICENSE_SIGNING_KEY: TEST_LICENSE_SIGNING_KEY
+      ECC_LICENSE_SIGNING_KEY: TEST_LICENSE_SIGNING_KEY,
+      ECC_TRUSTED_PROXY_IPS: '127.0.0.1',
+      AUTH_RATE_LIMIT_MAX: '2'
     },
     stdio: ['ignore', 'ignore', 'pipe']
   });
@@ -396,6 +398,25 @@ async function assertTenantIsolation(tsxBin: string) {
     }
     const tokenOne = await tenantLogin('tenant-one@example.com', 'TenantOnePassword123!');
     const tokenTwo = await tenantLogin('tenant-two@example.com', 'TenantTwoPassword123!');
+
+    async function loginViaTrustedProxy(realIp: string): Promise<number> {
+      const response = await fetch(`${baseUrl}/api/v1/auth/token`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-Real-IP': realIp,
+          'X-Forwarded-For': '203.0.113.250'
+        },
+        body: new URLSearchParams({ username: 'unknown@example.com', password: 'wrong-password' })
+      });
+      return response.status;
+    }
+    assert.equal(await loginViaTrustedProxy('198.51.100.10'), 401);
+    assert.equal(await loginViaTrustedProxy('198.51.100.10'), 401);
+    assert.equal(await loginViaTrustedProxy('198.51.100.20'), 401,
+      'Distinct client IPs from the configured trusted proxy must have separate rate-limit buckets.');
+    assert.equal(await loginViaTrustedProxy('198.51.100.10'), 429,
+      'Repeated attempts from one client IP must hit its rate-limit bucket.');
 
     async function tenantGet(route: string, token: string) {
       const response = await fetch(`${baseUrl}${route}`, { headers: { Authorization: `Bearer ${token}` } });
