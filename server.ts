@@ -723,9 +723,18 @@ try {
   throw new Error('Database initialization failed. Check bootstrap configuration and restore a valid backup if needed.');
 }
 
+let lastPersistedDbSnapshot = JSON.stringify(db);
+
 function saveDb(): void {
   try {
-    writeDatabaseAtomically(DB_FILE, JSON.stringify(db, null, 2));
+    const nextSnapshot = JSON.stringify(db, null, 2);
+    writeDatabaseAtomically(DB_FILE, nextSnapshot, () => {
+      // Route handlers mutate the in-memory object before calling saveDb().
+      // If durable persistence fails, restore the last committed snapshot so
+      // subsequent requests cannot observe an uncommitted mutation.
+      db = JSON.parse(lastPersistedDbSnapshot) as EccDatabase;
+    });
+    lastPersistedDbSnapshot = nextSnapshot;
   } catch (error) {
     console.error(`Failed to persist database at ${DB_FILE}.`, error);
     throw new Error('Database persistence failed. The request was not committed to durable storage.', { cause: error });
