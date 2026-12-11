@@ -7,7 +7,7 @@ umask 077
 [ -n "$AGE_IDENTITY_FILE" ] || { echo "Set AGE_IDENTITY_FILE." >&2; exit 1; }
 [ -n "$ECC_BACKUP_FILE" ] || { echo "Set ECC_BACKUP_FILE." >&2; exit 1; }
 
-for cmd in systemctl age tar sha256sum realpath mktemp date node find; do
+for cmd in systemctl age tar sha256sum realpath mktemp date node find awk; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "Missing required command: $cmd" >&2; exit 1; }
 done
 
@@ -59,10 +59,33 @@ while IFS= read -r ENTRY; do
   esac
 done < <(tar -tzf "$WORK/backup.tar.gz")
 
-if tar -tvzf "$WORK/backup.tar.gz" | awk '$1 !~ /^[-d]/ { bad = 1 } END { exit bad }'; then
+# Bound decompression work before extracting an untrusted archive. Operators may
+# raise these limits deliberately for larger installations.
+MAX_BYTES="${ECC_RESTORE_MAX_BYTES:-10737418240}"
+MAX_ENTRIES="${ECC_RESTORE_MAX_ENTRIES:-100000}"
+[[ "$MAX_BYTES" =~ ^[1-9][0-9]*$ ]] || { echo "ECC_RESTORE_MAX_BYTES must be a positive integer." >&2; exit 1; }
+[[ "$MAX_ENTRIES" =~ ^[1-9][0-9]*$ ]] || { echo "ECC_RESTORE_MAX_ENTRIES must be a positive integer." >&2; exit 1; }
+
+if tar -tvzf "$WORK/backup.tar.gz" | awk -v max_bytes="$MAX_BYTES" -v max_entries="$MAX_ENTRIES" '
+  $1 !~ /^[-d]/ { bad_type = 1 }
+  {
+    entries++
+    if (entries > max_entries) too_many = 1
+    if ($1 ~ /^-/) {
+      if ($3 !~ /^[0-9]+$/) bad_size = 1
+      else total_bytes += $3
+    }
+    if (total_bytes > max_bytes) too_large = 1
+  }
+  END {
+    if (bad_type) { print "Archive contains a link or special file." > "/dev/stderr"; exit 1 }
+    if (bad_size) { print "Archive contains an invalid file size." > "/dev/stderr"; exit 1 }
+    if (too_many) { print "Archive exceeds ECC_RESTORE_MAX_ENTRIES." > "/dev/stderr"; exit 1 }
+    if (too_large) { print "Archive exceeds ECC_RESTORE_MAX_BYTES." > "/dev/stderr"; exit 1 }
+  }'; then
   :
 else
-  echo "Backup archive contains a link or special file; refusing extraction." >&2
+  echo "Backup archive failed safety or resource-limit validation; refusing extraction." >&2
   exit 1
 fi
 
