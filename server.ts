@@ -3022,6 +3022,7 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
       api: organizationTelemetry.apiRequests,
       error_4xx: organizationTelemetry.error4xx,
       error_5xx: organizationTelemetry.error5xx,
+      rate_limit_blocks: null,
       avg_duration_ms: avgDurationMs,
       p95_duration_ms: p95DurationMs
     },
@@ -3283,6 +3284,7 @@ app.get('/api/v1/enterprise/support-bundle', authenticate, (req, res) => {
       api: getOrganizationTelemetry(user.organization_id).apiRequests,
       error_4xx: getOrganizationTelemetry(user.organization_id).error4xx,
       error_5xx: getOrganizationTelemetry(user.organization_id).error5xx,
+      rate_limit_blocks: null,
       avg_duration_ms: avgDurationMs,
       p95_duration_ms: p95DurationMs
     },
