@@ -3,7 +3,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { signOfflineLicenseToken } from '../server/licensing';
+import { resolveLicenseSigningKey, signOfflineLicenseToken } from '../server/licensing';
+import { hashPassword, verifyPassword } from '../server/password';
+import { writeDatabaseAtomically } from '../server/persistence';
 
 const TEST_PORT = 3999;
 const TEST_LICENSE_SIGNING_KEY = 'ecc-test-offline-license-signing-key-at-least-32-bytes';
@@ -56,9 +58,437 @@ async function apiJson(route: string, token: string, init: RequestInit = {}) {
   return { status: res.status, headers: res.headers, json, text };
 }
 
+function assertAtomicDatabasePersistence() {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-atomic-db-'));
+  const dbFile = path.join(tempDir, 'ecc_store.json');
+  try {
+    fs.writeFileSync(dbFile, '{"version":1}', 'utf-8');
+    writeDatabaseAtomically(dbFile, '{"version":2}');
+    assert.equal(fs.readFileSync(dbFile, 'utf-8'), '{"version":2}',
+      'Atomic persistence must replace the complete database snapshot.');
+
+    const blockedTarget = path.join(tempDir, 'blocked-target');
+    fs.mkdirSync(blockedTarget);
+    let rollbackCalled = false;
+    assert.throws(
+      () => writeDatabaseAtomically(blockedTarget, '{"mustNotPersist":true}', () => { rollbackCalled = true; }),
+      'A failed rename must be reported to the caller.'
+    );
+    assert.equal(rollbackCalled, true, 'A failed persistence attempt must trigger in-memory rollback.');
+    assert.equal(fs.statSync(blockedTarget).isDirectory(), true,
+      'A failed write must not damage the existing destination.');
+    const leftovers = fs.readdirSync(tempDir).filter(name => name.endsWith('.tmp'));
+    assert.deepEqual(leftovers, [], 'Failed writes must clean up temporary files.');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+async function assertSigningKeysFailClosed(tsxBin: string) {
+  const missingTokenKeyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-no-token-key-'));
+  const missingTokenKeyProc = spawn(tsxBin, ['server.ts'], {
+    env: {
+      ...process.env,
+      ECC_PORT: '3994',
+      ECC_DATA_DIR: missingTokenKeyDir,
+      ECC_DISABLE_VITE: 'true',
+      ECC_SECRET_KEY: '',
+      ECC_LICENSE_SIGNING_KEY: TEST_LICENSE_SIGNING_KEY,
+      ECC_BOOTSTRAP_ADMIN_EMAIL: 'keytest@example.com',
+      ECC_BOOTSTRAP_ADMIN_NAME: 'Key Test Admin',
+      ECC_BOOTSTRAP_ADMIN_PASSWORD: 'KeyTestBootstrapPassword123!'
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let missingTokenStderr = '';
+  missingTokenKeyProc.stderr.on('data', chunk => { missingTokenStderr += chunk.toString(); });
+  try {
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        missingTokenKeyProc.kill('SIGKILL');
+        reject(new Error('Server did not exit after missing ECC_SECRET_KEY.'));
+      }, 10000);
+      missingTokenKeyProc.once('exit', code => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.notEqual(exitCode, 0, 'Server must refuse to start without ECC_SECRET_KEY.');
+    assert.match(missingTokenStderr, /ECC_SECRET_KEY must be configured/i);
+    assert.equal(
+      fs.existsSync(path.join(missingTokenKeyDir, 'ecc_store.json')),
+      false,
+      'Server must validate ECC_SECRET_KEY before creating or migrating a database.'
+    );
+  } finally {
+    if (missingTokenKeyProc.pid && missingTokenKeyProc.exitCode === null) missingTokenKeyProc.kill('SIGKILL');
+    fs.rmSync(missingTokenKeyDir, { recursive: true, force: true });
+  }
+
+  const missingLicenseKeyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-no-license-key-'));
+  const port = 3993;
+  const missingLicenseKeyProc = spawn(tsxBin, ['server.ts'], {
+    env: {
+      ...process.env,
+      ECC_PORT: String(port),
+      ECC_DATA_DIR: missingLicenseKeyDir,
+      ECC_DISABLE_VITE: 'true',
+      ECC_SECRET_KEY: 'ecc-token-key-required-test-secret-at-least-32-bytes',
+      ECC_LICENSE_SIGNING_KEY: '',
+      ECC_BOOTSTRAP_ADMIN_EMAIL: 'license-test@example.com',
+      ECC_BOOTSTRAP_ADMIN_NAME: 'License Test Admin',
+      ECC_BOOTSTRAP_ADMIN_PASSWORD: 'LicenseTestBootstrapPassword123!'
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let licenseStderr = '';
+  missingLicenseKeyProc.stderr.on('data', chunk => { licenseStderr += chunk.toString(); });
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 75; attempt += 1) {
+      try {
+        const health = await fetch(`${baseUrl}/health`);
+        if (health.ok) { ready = true; break; }
+      } catch { /* server is still starting */ }
+      await sleep(200);
+    }
+    assert.equal(ready, true, `Server with no commercial license key should still start: ${licenseStderr}`);
+    const loginResponse = await fetch(`${baseUrl}/api/v1/auth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ username: 'license-test@example.com', password: 'LicenseTestBootstrapPassword123!' })
+    });
+    assert.equal(loginResponse.status, 200);
+    const token = (await loginResponse.json() as any).access_token as string;
+    const activation = await fetch(`${baseUrl}/api/v1/system/license/activate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ license_key: 'ECC1.invalid.signature' })
+    });
+    assert.equal(activation.status, 503, 'Commercial license activation must be disabled without its signing key.');
+    assert.equal((await activation.json() as any).code, 'license_signing_not_configured');
+  } finally {
+    if (missingLicenseKeyProc.pid && missingLicenseKeyProc.exitCode === null) missingLicenseKeyProc.kill('SIGTERM');
+    fs.rmSync(missingLicenseKeyDir, { recursive: true, force: true });
+  }
+
+  const originalLicenseKey = process.env.ECC_LICENSE_SIGNING_KEY;
+  try {
+    delete process.env.ECC_LICENSE_SIGNING_KEY;
+    assert.deepEqual(resolveLicenseSigningKey(), { key: '', configured: false });
+  } finally {
+    if (originalLicenseKey === undefined) delete process.env.ECC_LICENSE_SIGNING_KEY;
+    else process.env.ECC_LICENSE_SIGNING_KEY = originalLicenseKey;
+  }
+}
+
+async function assertMissingBootstrapFailsClosed(tsxBin: string) {
+  const emptyDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-no-bootstrap-'));
+  const proc = spawn(tsxBin, ['server.ts'], {
+    env: {
+      ...process.env,
+      ECC_PORT: '3997',
+      ECC_DATA_DIR: emptyDataDir,
+      ECC_DISABLE_VITE: 'true',
+      ECC_SECRET_KEY: 'ecc-no-bootstrap-test-secret-key-at-least-32-bytes',
+      ECC_LICENSE_SIGNING_KEY: TEST_LICENSE_SIGNING_KEY,
+      ECC_BOOTSTRAP_ADMIN_EMAIL: '',
+      ECC_BOOTSTRAP_ADMIN_NAME: '',
+      ECC_BOOTSTRAP_ADMIN_PASSWORD: ''
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let stderr = '';
+  proc.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  try {
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        proc.kill('SIGKILL');
+        reject(new Error('Server did not exit after missing bootstrap credentials.'));
+      }, 10000);
+      proc.once('exit', code => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.notEqual(exitCode, 0, 'Fresh install must refuse to start without bootstrap credentials.');
+    assert.equal(fs.existsSync(path.join(emptyDataDir, 'ecc_store.json')), false,
+      'Missing bootstrap credentials must not create a database.');
+    assert.match(stderr, /ECC_BOOTSTRAP_ADMIN_EMAIL must be set/i);
+  } finally {
+    if (proc.pid && proc.exitCode === null) proc.kill('SIGKILL');
+    fs.rmSync(emptyDataDir, { recursive: true, force: true });
+  }
+}
+
+async function assertLegacyDemoAccountsMigrateWithBackup(tsxBin: string) {
+  const legacyDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-legacy-migration-'));
+  const dbFile = path.join(legacyDataDir, 'ecc_store.json');
+  const now = new Date().toISOString();
+  const [legacyAdminHash, legacyEditorHash, legacyViewerHash] = await Promise.all([
+    hashPassword('LegacyAdminPassword123!'),
+    hashPassword('LegacyEditorPassword123!'),
+    hashPassword('LegacyViewerPassword123!')
+  ]);
+  const legacyDatabase = {
+    organizations: [{ id: 1, name: 'Legacy Test Organization', created_at: now }],
+    users: [
+      { id: 1, organization_id: 1, email: 'admin@example.com', full_name: 'Old Admin', password_hash: legacyAdminHash, role: 'admin', is_active: true, token_version: 1, version: 1, created_at: now },
+      { id: 2, organization_id: 1, email: 'editor@example.com', full_name: 'Old Editor', password_hash: legacyEditorHash, role: 'editor', is_active: true, token_version: 1, version: 1, created_at: now },
+      { id: 3, organization_id: 1, email: 'viewer@example.com', full_name: 'Old Viewer', password_hash: legacyViewerHash, role: 'viewer', is_active: true, token_version: 1, version: 1, created_at: now }
+    ],
+    departments: [],
+    employees: [],
+    assets: [{ id: 7, organization_id: 1, name: 'Preserved Asset', asset_tag: 'MIG-007', category: 'Test', manufacturer: null, model: null, serial_number: null, assigned_to: null, status: 'active', created_at: now, updated_at: now, version: 1 }],
+    maintenanceRequests: [],
+    softwareLicenses: [],
+    auditEvents: [],
+    recoveryDrills: [],
+    licenses: [],
+    counters: { user: 3, department: 0, employee: 0, asset: 7, maintenance: 0, software: 0, audit: 0, recoveryDrill: 0 }
+  };
+  fs.writeFileSync(dbFile, JSON.stringify(legacyDatabase, null, 2), 'utf-8');
+
+  const port = 3996;
+  const proc = spawn(tsxBin, ['server.ts'], {
+    env: {
+      ...process.env,
+      ECC_PORT: String(port),
+      ECC_DATA_DIR: legacyDataDir,
+      ECC_DISABLE_VITE: 'true',
+      ECC_SECRET_KEY: 'ecc-legacy-migration-test-secret-key-at-least-32-bytes',
+      ECC_LICENSE_SIGNING_KEY: TEST_LICENSE_SIGNING_KEY,
+      ECC_BOOTSTRAP_ADMIN_EMAIL: 'owner.new@example.com',
+      ECC_BOOTSTRAP_ADMIN_NAME: 'New ECC Owner',
+      ECC_BOOTSTRAP_ADMIN_PASSWORD: 'NewBootstrapPassword123!'
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+
+  let stderr = '';
+  proc.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 75; attempt += 1) {
+      try {
+        const health = await fetch(`${baseUrl}/health`);
+        if (health.ok) { ready = true; break; }
+      } catch { /* server is still starting */ }
+      await sleep(200);
+    }
+    assert.equal(ready, true, `Legacy migration server did not start: ${stderr}`);
+
+    const oldLogin = await fetch(`${baseUrl}/api/v1/auth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ username: 'admin@example.com', password: 'LegacyAdminPassword123!' })
+    });
+    assert.equal(oldLogin.status, 401, 'Legacy administrator credentials must stop working.');
+
+    const newLogin = await fetch(`${baseUrl}/api/v1/auth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ username: 'owner.new@example.com', password: 'NewBootstrapPassword123!' })
+    });
+    assert.equal(newLogin.status, 200);
+    const newToken = (await newLogin.json() as any).access_token as string;
+
+    const usersResponse = await fetch(`${baseUrl}/api/v1/users`, {
+      headers: { Authorization: `Bearer ${newToken}` }
+    });
+    assert.equal(usersResponse.status, 200);
+    const migratedUsers = await usersResponse.json() as any[];
+    assert.equal(migratedUsers.length, 3, 'Legacy account IDs should be preserved for existing references.');
+    assert.equal(migratedUsers.find(u => u.role === 'admin')?.email, 'owner.new@example.com');
+    assert.equal(migratedUsers.filter(u => u.role !== 'admin').every(u => !u.is_active), true);
+
+    const persisted = JSON.parse(fs.readFileSync(dbFile, 'utf-8'));
+    assert.equal(persisted.assets[0].asset_tag, 'MIG-007', 'Existing business records must survive migration.');
+    assert.equal(persisted.securityBootstrapVersion, 1, 'Successful migration must be marked to avoid resetting admin credentials on every restart.');
+    const backupsDir = path.join(legacyDataDir, 'backups');
+    const backups = fs.readdirSync(backupsDir).filter(name => name.startsWith('ecc-pre-admin-bootstrap-'));
+    assert.equal(backups.length, 1, 'Migration must create a pre-change database backup.');
+    const backup = JSON.parse(fs.readFileSync(path.join(backupsDir, backups[0]), 'utf-8'));
+    assert.equal(backup.users[0].email, 'admin@example.com');
+  } finally {
+    if (proc.pid && proc.exitCode === null) proc.kill('SIGTERM');
+    fs.rmSync(legacyDataDir, { recursive: true, force: true });
+  }
+}
+
+async function assertTenantIsolation(tsxBin: string) {
+  const tenantDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-tenant-isolation-'));
+  const now = new Date().toISOString();
+  const [orgOneHash, orgTwoHash] = await Promise.all([
+    hashPassword('TenantOnePassword123!'),
+    hashPassword('TenantTwoPassword123!')
+  ]);
+  const database = {
+    securityBootstrapVersion: 1,
+    organizations: [
+      { id: 1, name: 'Tenant One', created_at: now },
+      { id: 2, name: 'Tenant Two', created_at: now }
+    ],
+    users: [
+      { id: 1, organization_id: 1, email: 'tenant-one@example.com', full_name: 'Tenant One Admin', password_hash: orgOneHash, role: 'admin', is_active: true, token_version: 1, version: 1, created_at: now },
+      { id: 2, organization_id: 2, email: 'tenant-two@example.com', full_name: 'Tenant Two Admin', password_hash: orgTwoHash, role: 'admin', is_active: true, token_version: 1, version: 1, created_at: now }
+    ],
+    departments: [
+      { id: 1, organization_id: 1, version: 1, name: 'Tenant One Dept', code: 'ONE', created_at: now },
+      { id: 2, organization_id: 2, version: 1, name: 'Tenant Two Dept', code: 'TWO', created_at: now }
+    ],
+    employees: [
+      { id: 1, organization_id: 1, version: 1, employee_number: 'ONE-1', full_name: 'Tenant One Employee', department_id: 1, email: null, job_title: null, phone: null, is_active: true, created_at: now, updated_at: now },
+      { id: 2, organization_id: 2, version: 1, employee_number: 'TWO-1', full_name: 'Tenant Two Employee', department_id: 2, email: null, job_title: null, phone: null, is_active: true, created_at: now, updated_at: now }
+    ],
+    assets: [
+      { id: 101, organization_id: 1, name: 'Tenant One Asset', asset_tag: 'ONE-101', category: 'Test', manufacturer: null, model: null, serial_number: null, assigned_to: null, status: 'active', created_at: now, updated_at: now, version: 1 },
+      { id: 202, organization_id: 2, name: 'Tenant Two Asset', asset_tag: 'TWO-202', category: 'Test', manufacturer: null, model: null, serial_number: null, assigned_to: null, status: 'active', created_at: now, updated_at: now, version: 1 }
+    ],
+    maintenanceRequests: [
+      { id: 1, organization_id: 1, asset_id: 101, requested_by_user_id: 1, assigned_to_user_id: null, title: 'Tenant One Request', description: 'Private to tenant one', priority: 'normal', status: 'open', created_at: now, updated_at: now, resolved_at: null, version: 1 },
+      { id: 2, organization_id: 2, asset_id: 202, requested_by_user_id: 2, assigned_to_user_id: null, title: 'Tenant Two Request', description: 'Private to tenant two', priority: 'normal', status: 'open', created_at: now, updated_at: now, resolved_at: null, version: 1 }
+    ],
+    softwareLicenses: [],
+    auditEvents: [],
+    recoveryDrills: [],
+    licenses: [],
+    counters: { user: 2, department: 2, employee: 2, asset: 202, maintenance: 2, software: 0, audit: 0, recoveryDrill: 0 }
+  };
+  fs.writeFileSync(path.join(tenantDataDir, 'ecc_store.json'), JSON.stringify(database, null, 2), 'utf-8');
+
+  const port = 3992;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const proc = spawn(tsxBin, ['server.ts'], {
+    env: {
+      ...process.env,
+      ECC_PORT: String(port),
+      ECC_DATA_DIR: tenantDataDir,
+      ECC_DISABLE_VITE: 'true',
+      ECC_SECRET_KEY: 'ecc-tenant-isolation-test-secret-key-at-least-32-bytes',
+      ECC_LICENSE_SIGNING_KEY: TEST_LICENSE_SIGNING_KEY
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let stderr = '';
+  proc.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 75; attempt += 1) {
+      try {
+        const health = await fetch(`${baseUrl}/health`);
+        if (health.ok) { ready = true; break; }
+      } catch { /* server is still starting */ }
+      await sleep(200);
+    }
+    assert.equal(ready, true, `Tenant isolation test server failed to start: ${stderr}`);
+
+    async function tenantLogin(email: string, password: string): Promise<string> {
+      const response = await fetch(`${baseUrl}/api/v1/auth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ username: email, password })
+      });
+      assert.equal(response.status, 200);
+      return (await response.json() as any).access_token as string;
+    }
+    const tokenOne = await tenantLogin('tenant-one@example.com', 'TenantOnePassword123!');
+    const tokenTwo = await tenantLogin('tenant-two@example.com', 'TenantTwoPassword123!');
+
+    async function tenantGet(route: string, token: string) {
+      const response = await fetch(`${baseUrl}${route}`, { headers: { Authorization: `Bearer ${token}` } });
+      return { status: response.status, json: response.headers.get('content-type')?.includes('application/json') ? await response.json() : null };
+    }
+    const assetsOne = await tenantGet('/api/v1/assets', tokenOne);
+    assert.equal(assetsOne.status, 200);
+    assert.deepEqual(assetsOne.json.map((asset: any) => asset.id), [101]);
+    assert.equal((await tenantGet('/api/v1/assets/202', tokenOne)).status, 404);
+    assert.equal((await tenantGet('/api/v1/maintenance-requests/2', tokenOne)).status, 404);
+    assert.deepEqual((await tenantGet('/api/v1/departments', tokenOne)).json.map((item: any) => item.id), [1]);
+    assert.deepEqual((await tenantGet('/api/v1/employees', tokenOne)).json.map((item: any) => item.id), [1]);
+    assert.deepEqual((await tenantGet('/api/v1/users', tokenOne)).json.map((item: any) => item.id), [1]);
+
+    const otherTenantAsset = await fetch(`${baseUrl}/api/v1/assets/202`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expected_version: 1, name: 'Cross-tenant overwrite' })
+    });
+    assert.equal(otherTenantAsset.status, 404);
+    const backupResponse = await fetch(`${baseUrl}/api/v1/system/backup`, {
+      headers: { Authorization: `Bearer ${tokenOne}` }
+    });
+    assert.equal(backupResponse.status, 200);
+    const backup = await backupResponse.json() as any;
+    assert.equal(backup.organization.id, 1);
+    assert.deepEqual(backup.assets.map((asset: any) => asset.id), [101]);
+    assert.equal(JSON.stringify(backup).includes('Tenant Two'), false);
+  } finally {
+    if (proc.pid && proc.exitCode === null) proc.kill('SIGTERM');
+    await sleep(200);
+    fs.rmSync(tenantDataDir, { recursive: true, force: true });
+  }
+}
+
+async function assertCorruptDatabaseFailsClosed(tsxBin: string) {
+  const corruptDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-corrupt-db-'));
+  const dbFile = path.join(corruptDataDir, 'ecc_store.json');
+  const corruptContents = '{"organizations":';
+  fs.writeFileSync(dbFile, corruptContents, 'utf-8');
+
+  const proc = spawn(tsxBin, ['server.ts'], {
+    env: {
+      ...process.env,
+      ECC_PORT: '3998',
+      ECC_DATA_DIR: corruptDataDir,
+      ECC_DISABLE_VITE: 'true',
+      ECC_SECRET_KEY: 'ecc-corrupt-db-test-secret-key-at-least-32-bytes',
+      ECC_LICENSE_SIGNING_KEY: 'ecc-corrupt-db-license-key-at-least-32-bytes'
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+
+  let stderr = '';
+  proc.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  try {
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        proc.kill('SIGKILL');
+        reject(new Error('Server did not exit after detecting a corrupt database file.'));
+      }, 10000);
+      proc.once('exit', code => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.notEqual(exitCode, 0, 'Server must refuse to start with a corrupt database file.');
+    assert.equal(fs.readFileSync(dbFile, 'utf-8'), corruptContents, 'Corrupt database must remain untouched.');
+    assert.match(stderr, /no seed fallback will be used/i);
+  } finally {
+    if (proc.pid && proc.exitCode === null) proc.kill('SIGKILL');
+    fs.rmSync(corruptDataDir, { recursive: true, force: true });
+  }
+}
+
 async function runTests() {
-  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-test-'));
   const tsxBin = path.resolve(process.cwd(), 'node_modules', '.bin', 'tsx');
+  assertAtomicDatabasePersistence();
+  console.log('✓ Atomic database persistence replaces complete snapshots and propagates write failures.');
+
+  assert.equal(await verifyPassword('legacy-password', 'legacy-password'), false,
+    'Legacy plaintext password values must never authenticate.');
+  const passwordHash = await hashPassword('StrongTestPassword123!');
+  assert.equal(await verifyPassword('StrongTestPassword123!', passwordHash), true);
+  assert.equal(await verifyPassword('WrongPassword123!', passwordHash), false);
+  await assertSigningKeysFailClosed(tsxBin);
+  await assertMissingBootstrapFailsClosed(tsxBin);
+  await assertCorruptDatabaseFailsClosed(tsxBin);
+  await assertLegacyDemoAccountsMigrateWithBackup(tsxBin);
+  await assertTenantIsolation(tsxBin);
+  console.log('✓ Multi-tenant API isolation across assets, maintenance, departments, employees, users and backups.');
+  console.log('✓ Password storage, required first-run bootstrap, legacy-account migration backup and corrupt-database fail-closed checks.');
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-test-'));
   const serverProc = spawn(tsxBin, ['server.ts'], {
     detached: true,
     env: {
@@ -68,8 +498,11 @@ async function runTests() {
       ECC_DISABLE_VITE: 'true',
       ECC_SECRET_KEY: 'ecc-automated-test-secret-key-at-least-32-bytes-long',
       ECC_LICENSE_SIGNING_KEY: TEST_LICENSE_SIGNING_KEY,
+      ECC_BOOTSTRAP_ADMIN_EMAIL: 'admin.test@example.com',
+      ECC_BOOTSTRAP_ADMIN_NAME: 'ECC Test Administrator',
+      ECC_BOOTSTRAP_ADMIN_PASSWORD: 'TestBootstrapPassword123!',
       ACCESS_TOKEN_MINUTES: '20',
-      AUTH_RATE_LIMIT_MAX: '5',
+      AUTH_RATE_LIMIT_MAX: '8',
       AUTH_RATE_LIMIT_WINDOW_SECONDS: '60',
       ECC_BACKUP_RETENTION_COUNT: '2',
       CORS_ORIGINS: 'https://ecc.example.com'
@@ -119,40 +552,24 @@ async function runTests() {
     console.log('✓ 2. Malformed JSON 400, clean API 404 & strict CORS allowlist');
 
     // 3. Auth login & 20m TTL + 401 WWW-Authenticate
-    const badLogin = await login('admin@example.com', 'wrong-password', { 'X-Real-IP': '198.51.100.10' });
+    const initialUsers = await apiJson('/api/v1/users', (await login('admin.test@example.com', 'TestBootstrapPassword123!', { 'X-Real-IP': '198.51.100.09' })).json.access_token);
+    assert.equal(initialUsers.status, 200);
+    assert.equal(initialUsers.json.length, 1, 'Fresh install must create only the bootstrap administrator.');
+    const badLogin = await login('admin.test@example.com', 'wrong-password', { 'X-Real-IP': '198.51.100.10' });
     assert.equal(badLogin.status, 401);
     assert.equal(badLogin.headers.get('www-authenticate'), 'Bearer');
 
-    const adminLogin = await login('admin@example.com', 'admin12345678', { 'X-Real-IP': '198.51.100.11' });
+    const adminLogin = await login('admin.test@example.com', 'TestBootstrapPassword123!', { 'X-Real-IP': '198.51.100.11' });
     assert.equal(adminLogin.status, 200);
     assert.equal(adminLogin.json.token_type, 'bearer');
     assert.equal(adminLogin.json.expires_in, 1200);
     const adminToken = adminLogin.json.access_token as string;
     console.log('✓ 3. Auth 401 WWW-Authenticate & 20-minute JWT/Bearer TTL (1200s)');
 
-    // 4. Login rate limit by X-Real-IP (ignoring spoofed X-Forwarded-For)
-    for (let i = 0; i < 5; i += 1) {
-      const attempt = await login('admin@example.com', 'wrong-pass', {
-        'X-Real-IP': '198.51.100.77',
-        'X-Forwarded-For': `203.0.113.${i + 1}`
-      });
-      assert.equal(attempt.status, 401);
-    }
-    const rateLimited = await login('admin@example.com', 'wrong-pass', {
-      'X-Real-IP': '198.51.100.77',
-      'X-Forwarded-For': '203.0.113.250'
-    });
-    assert.equal(rateLimited.status, 429);
-    assert.ok(Number(rateLimited.headers.get('retry-after')) >= 1);
-
-    const separateIp = await login('admin@example.com', 'wrong-pass', { 'X-Real-IP': '198.51.100.88' });
-    assert.equal(separateIp.status, 401);
-    console.log('✓ 4. Login rate limit keyed by X-Real-IP (ignoring spoofed X-Forwarded-For)');
-
     // 5. User creation, duplicate email 409, weak password 422, disable/re-enable token revocation, password change revocation
     const dupUser = await apiJson('/api/v1/users', adminToken, {
       method: 'POST',
-      body: JSON.stringify({ email: 'admin@example.com', full_name: 'Dup', password: 'StrongPassword123', role: 'viewer' })
+      body: JSON.stringify({ email: 'admin.test@example.com', full_name: 'Dup', password: 'StrongPassword123', role: 'viewer' })
     });
     assert.equal(dupUser.status, 409);
 
@@ -217,6 +634,21 @@ async function runTests() {
 
     const viewerLogin = await login('viewer.test@example.com', 'ViewerPassword123!', { 'X-Real-IP': '198.51.100.23' });
     assert.equal(viewerLogin.status, 200);
+
+    // 4. Spoofed proxy headers cannot create a separate rate-limit identity.
+    const beforeLimit = await login('admin.test@example.com', 'wrong-pass', {
+      'X-Real-IP': '198.51.100.77',
+      'X-Forwarded-For': '203.0.113.1'
+    });
+    assert.equal(beforeLimit.status, 401);
+    const spoofedIp = await login('admin.test@example.com', 'wrong-pass', {
+      'X-Real-IP': '198.51.100.88',
+      'X-Forwarded-For': '203.0.113.2'
+    });
+    assert.equal(spoofedIp.status, 429);
+    assert.ok(Number(spoofedIp.headers.get('retry-after')) >= 1);
+    console.log('✓ 4. Login rate limit ignores caller-supplied proxy IP headers');
+
     const viewerToken = viewerLogin.json.access_token as string;
     console.log('✓ 5. User validation, disable/re-enable token revocation & password change revocation');
 
@@ -456,6 +888,33 @@ async function runTests() {
     });
     assert.equal(restoreTampered.status, 422);
 
+    const checksumMissing = structuredClone(backupJson);
+    delete checksumMissing.integrity;
+    const verifyMissingChecksum = await apiJson('/api/v1/system/backup/verify', adminToken, {
+      method: 'POST',
+      body: JSON.stringify(checksumMissing)
+    });
+    assert.equal(verifyMissingChecksum.status, 422, 'Backup verification must reject files without a checksum.');
+    const restoreMissingChecksum = await apiJson('/api/v1/system/restore', adminToken, {
+      method: 'POST',
+      body: JSON.stringify(checksumMissing)
+    });
+    assert.equal(restoreMissingChecksum.status, 422, 'Restore must never accept a backup without a checksum.');
+
+    const postBackupAsset = await apiJson('/api/v1/assets', editorToken, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Must Be Removed By Restore', asset_tag: 'TST-RESTORE-01', category: 'Test' })
+    });
+    assert.equal(postBackupAsset.status, 201);
+    const validRestore = await apiJson('/api/v1/system/restore', adminToken, {
+      method: 'POST',
+      body: JSON.stringify(backupJson)
+    });
+    assert.equal(validRestore.status, 200, 'A verified backup must restore successfully.');
+    const afterRestoreAssets = await apiJson('/api/v1/assets', editorToken);
+    assert.equal(afterRestoreAssets.json.some((asset: any) => asset.asset_tag === 'TST-RESTORE-01'), false,
+      'Restore must replace the organization data with the verified backup snapshot.');
+
     // Create 3 snapshots with retention limit 2 -> only 2 newest remain
     const snap1 = await apiJson('/api/v1/system/backup/snapshots', adminToken, { method: 'POST' });
     assert.equal(snap1.status, 201);
@@ -470,6 +929,11 @@ async function runTests() {
     assert.equal(snapsList.status, 200);
     assert.equal(snapsList.json.length, 2);
     assert.equal(snapsList.json[0].integrity_status, 'verified');
+    const backupsDir = path.join(tmpDataDir, 'backups');
+    assert.equal(fs.statSync(backupsDir).mode & 0o777, 0o700, 'Backup directory must be private (0700).');
+    const latestSnapshotPath = path.join(backupsDir, snapsList.json[0].filename);
+    assert.equal(fs.statSync(latestSnapshotPath).mode & 0o777, 0o600, 'Snapshot must be private (0600).');
+    assert.equal(fs.statSync(`${latestSnapshotPath}.sha256`).mode & 0o777, 0o600, 'Checksum sidecar must be private (0600).');
 
     const snapDownload = await fetch(`${BASE_URL}/api/v1/system/backup/snapshots/${encodeURIComponent(snapsList.json[0].filename)}/download`, {
       headers: { Authorization: `Bearer ${adminToken}` }

@@ -15,6 +15,8 @@ import {
   resolveOrgEntitlements,
   verifyOfflineLicenseToken
 } from './server/licensing';
+import { hashPassword, verifyPassword } from './server/password';
+import { writeDatabaseAtomically } from './server/persistence';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -277,6 +279,7 @@ interface RecoveryDrillReport {
 }
 
 interface EccDatabase {
+  securityBootstrapVersion?: number;
   organizations: Organization[];
   users: User[];
   departments: Department[];
@@ -300,36 +303,52 @@ interface EccDatabase {
 }
 
 // --- PERSISTENCE ---
-const DATA_DIR = path.resolve(process.env.ECC_DATA_DIR || path.resolve(__dirname, 'data'));
+const DATA_DIR = path.resolve(process.env.ECC_DATA_DIR || path.resolve(__dirname, 'var', 'ecc-data'));
 const BACKUPS_DIR = path.resolve(DATA_DIR, 'backups');
 const DB_FILE = path.resolve(DATA_DIR, 'ecc_store.json');
+
+// Validate authentication signing configuration before reading or mutating persistent data.
+const configuredSecret = process.env.ECC_SECRET_KEY;
+if (!configuredSecret) {
+  throw new Error('ECC_SECRET_KEY must be configured; refusing to use a built-in signing key.');
+}
+if (configuredSecret.includes('REPLACE_WITH')) {
+  throw new Error('ECC_SECRET_KEY is still a placeholder; configure a unique random secret.');
+}
+if (Buffer.byteLength(configuredSecret, 'utf-8') < 32) {
+  throw new Error('ECC_SECRET_KEY must contain at least 32 bytes.');
+}
+const SECRET_KEY = configuredSecret;
 const BACKUP_RETENTION_COUNT = Math.max(1, Math.min(100, Number(process.env.ECC_BACKUP_RETENTION_COUNT || '10') || 10));
 
-function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `scrypt:${salt}:${hash}`;
+interface BootstrapAdminConfig {
+  email: string;
+  fullName: string;
+  password: string;
 }
 
-function verifyPassword(password: string, stored: string): boolean {
-  if (!stored) return false;
-  if (!stored.startsWith('scrypt:')) {
-    return password === stored;
+function getBootstrapAdminConfig(): BootstrapAdminConfig {
+  const email = (process.env.ECC_BOOTSTRAP_ADMIN_EMAIL || '').trim().toLowerCase();
+  const fullName = (process.env.ECC_BOOTSTRAP_ADMIN_NAME || '').trim();
+  const password = process.env.ECC_BOOTSTRAP_ADMIN_PASSWORD || '';
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('ECC_BOOTSTRAP_ADMIN_EMAIL must be set to a valid administrator email before first startup.');
   }
-  const parts = stored.split(':');
-  if (parts.length !== 3) return false;
-  const [, salt, hash] = parts;
-  const testHash = crypto.scryptSync(password, salt, 64).toString('hex');
-  try {
-    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(testHash, 'hex'));
-  } catch {
-    return false;
+  if (!fullName || fullName.length > 120) {
+    throw new Error('ECC_BOOTSTRAP_ADMIN_NAME must be set (maximum 120 characters) before first startup.');
   }
+  if (password.length < 12 || password.length > 128) {
+    throw new Error('ECC_BOOTSTRAP_ADMIN_PASSWORD must contain 12 to 128 characters before first startup.');
+  }
+  return { email, fullName, password };
 }
 
-function createInitialDatabase(): EccDatabase {
+async function createInitialDatabase(admin: BootstrapAdminConfig): Promise<EccDatabase> {
+  const adminPasswordHash = await hashPassword(admin.password);
   const now = new Date().toISOString();
   return {
+    securityBootstrapVersion: 1,
     organizations: [
       { id: 1, name: 'Default Organization', created_at: now }
     ],
@@ -337,34 +356,10 @@ function createInitialDatabase(): EccDatabase {
       {
         id: 1,
         organization_id: 1,
-        email: 'admin@example.com',
-        full_name: 'ECC Administrator',
-        password_hash: hashPassword('admin12345678'),
+        email: admin.email,
+        full_name: admin.fullName,
+        password_hash: adminPasswordHash,
         role: 'admin',
-        is_active: true,
-        token_version: 1,
-        version: 1,
-        created_at: now
-      },
-      {
-        id: 2,
-        organization_id: 1,
-        email: 'editor@example.com',
-        full_name: 'Инженер технической поддержки',
-        password_hash: hashPassword('editor12345678'),
-        role: 'editor',
-        is_active: true,
-        token_version: 1,
-        version: 1,
-        created_at: now
-      },
-      {
-        id: 3,
-        organization_id: 1,
-        email: 'viewer@example.com',
-        full_name: 'Сотрудник аудита (наблюдатель)',
-        password_hash: hashPassword('viewer12345678'),
-        role: 'viewer',
         is_active: true,
         token_version: 1,
         version: 1,
@@ -533,7 +528,7 @@ function createInitialDatabase(): EccDatabase {
         organization_id: 1,
         asset_id: 5,
         requested_by_user_id: 1,
-        assigned_to_user_id: 2,
+        assigned_to_user_id: null,
         title: 'Мерцание матрицы при подключении через Type-C',
         description: 'При передаче видеосигнала 4K 60Hz экран кратковременно гаснет. Требуется диагностика блока питания или кабеля.',
         priority: 'high',
@@ -650,7 +645,7 @@ function createInitialDatabase(): EccDatabase {
     recoveryDrills: [],
     licenses: [],
     counters: {
-      user: 3,
+      user: 1,
       department: 5,
       employee: 5,
       asset: 5,
@@ -662,6 +657,13 @@ function createInitialDatabase(): EccDatabase {
   };
 }
 
+function backupDatabaseBeforeMigration(raw: string): string {
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true, mode: 0o700 });
+  const backupPath = path.join(BACKUPS_DIR, `ecc-pre-admin-bootstrap-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+  fs.writeFileSync(backupPath, raw, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+  return backupPath;
+}
+
 let db: EccDatabase;
 try {
   if (fs.existsSync(DB_FILE)) {
@@ -670,26 +672,87 @@ try {
     if (!Array.isArray(db.recoveryDrills)) db.recoveryDrills = [];
     if (!Array.isArray(db.licenses)) db.licenses = [];
     if (typeof db.counters.recoveryDrill !== 'number') db.counters.recoveryDrill = db.recoveryDrills.length;
-  } else {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+
+    const legacyDemoEmails = new Set(['admin@example.com', 'editor@example.com', 'viewer@example.com']);
+    const legacyDemoUsers = db.users.filter(u => legacyDemoEmails.has(String(u.email || '').toLowerCase()));
+    const hasAdmin = db.users.some(u => u.role === 'admin' && u.is_active);
+    const needsBootstrapMigration = (db.securityBootstrapVersion ?? 0) < 1 || legacyDemoUsers.length > 0 || !hasAdmin;
+    if (needsBootstrapMigration) {
+      const adminConfig = getBootstrapAdminConfig();
+      const legacyAdmin = legacyDemoUsers.find(u => u.role === 'admin') ||
+        db.users.find(u => u.role === 'admin' && u.is_active) ||
+        db.users.find(u => u.role === 'admin');
+      const duplicate = db.users.some(u =>
+        u.id !== legacyAdmin?.id && String(u.email || '').toLowerCase() === adminConfig.email
+      );
+      if (duplicate) throw new Error('Bootstrap administrator email is already assigned to another active account.');
+
+      const backupPath = backupDatabaseBeforeMigration(raw);
+      const bootstrapPasswordHash = await hashPassword(adminConfig.password);
+      if (legacyAdmin) {
+        legacyAdmin.email = adminConfig.email;
+        legacyAdmin.full_name = adminConfig.fullName;
+        legacyAdmin.password_hash = bootstrapPasswordHash;
+        legacyAdmin.is_active = true;
+        legacyAdmin.token_version += 1;
+        legacyAdmin.version += 1;
+      } else {
+        const organizationId = db.organizations[0]?.id;
+        if (!organizationId) throw new Error('Cannot bootstrap an administrator because the database has no organization.');
+        db.counters.user = Math.max(db.counters.user, ...db.users.map(u => u.id), 0) + 1;
+        db.users.push({
+          id: db.counters.user,
+          organization_id: organizationId,
+          email: adminConfig.email,
+          full_name: adminConfig.fullName,
+          password_hash: bootstrapPasswordHash,
+          role: 'admin',
+          is_active: true,
+          token_version: 1,
+          version: 1,
+          created_at: new Date().toISOString()
+        });
+      }
+
+      for (const legacyUser of legacyDemoUsers) {
+        if (legacyUser.id === legacyAdmin?.id) continue;
+        legacyUser.email = `disabled-legacy-${legacyUser.id}@invalid.invalid`;
+        legacyUser.full_name = 'Deactivated legacy demo account';
+        legacyUser.password_hash = await hashPassword(crypto.randomBytes(32).toString('hex'));
+        legacyUser.is_active = false;
+        legacyUser.token_version += 1;
+        legacyUser.version += 1;
+      }
+      db.securityBootstrapVersion = 1;
+      writeDatabaseAtomically(DB_FILE, JSON.stringify(db, null, 2));
+      console.warn(`Legacy demo-account migration completed. Pre-migration backup: ${backupPath}`);
     }
-    db = createInitialDatabase();
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
+  } else {
+    const adminConfig = getBootstrapAdminConfig();
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    db = await createInitialDatabase(adminConfig);
+    writeDatabaseAtomically(DB_FILE, JSON.stringify(db, null, 2));
   }
 } catch (err) {
-  console.error('Error loading DB file, fallback to seed:', err);
-  db = createInitialDatabase();
+  console.error(`Database initialization failed for ${DB_FILE}; no seed fallback will be used.`, err);
+  throw new Error('Database initialization failed. Check bootstrap configuration and restore a valid backup if needed.');
 }
 
-function saveDb() {
+let lastPersistedDbSnapshot = JSON.stringify(db);
+
+function saveDb(): void {
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
-  } catch (e) {
-    console.error('Failed to save DB file:', e);
+    const nextSnapshot = JSON.stringify(db, null, 2);
+    writeDatabaseAtomically(DB_FILE, nextSnapshot, () => {
+      // Route handlers mutate the in-memory object before calling saveDb().
+      // If durable persistence fails, restore the last committed snapshot so
+      // subsequent requests cannot observe an uncommitted mutation.
+      db = JSON.parse(lastPersistedDbSnapshot) as EccDatabase;
+    });
+    lastPersistedDbSnapshot = nextSnapshot;
+  } catch (error) {
+    console.error(`Failed to persist database at ${DB_FILE}.`, error);
+    throw new Error('Database persistence failed. The request was not committed to durable storage.', { cause: error });
   }
 }
 
@@ -718,16 +781,7 @@ function logAudit(
 }
 
 // --- AUTH & TOKENS ---
-const configuredSecret = process.env.ECC_SECRET_KEY;
-if (configuredSecret) {
-  if (configuredSecret.includes('REPLACE_WITH')) {
-    throw new Error('ECC_SECRET_KEY is still a placeholder; configure a unique random secret.');
-  }
-  if (Buffer.byteLength(configuredSecret, 'utf-8') < 32) {
-    throw new Error('ECC_SECRET_KEY must contain at least 32 bytes.');
-  }
-}
-const SECRET_KEY = configuredSecret || 'default-super-secret-key-at-least-32-bytes-long-for-ecc-production';
+
 
 const ACCESS_TOKEN_MINUTES = Number(process.env.ACCESS_TOKEN_MINUTES || '20');
 if (!Number.isInteger(ACCESS_TOKEN_MINUTES) || ACCESS_TOKEN_MINUTES < 5 || ACCESS_TOKEN_MINUTES > 60) {
@@ -806,7 +860,7 @@ function authenticate(req: express.Request, res: express.Response, next: express
 
 // --- API ENDPOINTS ---
 
-// Login Rate Limiter (fixed window per client IP, ignoring untrusted X-Forwarded-For)
+// Login rate limiter uses the TCP peer address. Do not trust caller-supplied proxy headers here.
 interface RateLimitBucket {
   attempts: number;
   resetAt: number;
@@ -832,14 +886,22 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'enterprise-control-center-api' });
 });
 
+// Constant dummy hash keeps unknown-account login attempts on the same scrypt path.
+const DUMMY_PASSWORD_HASH = 'scrypt:00112233445566778899aabbccddeeff:0404f34da1d70c81e43b5de36ac68bf0d73aa2bcf711831c5903645681afa73e7342848beae804eb99e86ef79a0a8c96929a87f61d36bbd8a24bcb810b557397';
+
 // Auth Login
-app.post('/api/v1/auth/token', (req, res) => {
-  const realIpHeader = req.headers['x-real-ip'];
-  const clientIp = (typeof realIpHeader === 'string' && realIpHeader.trim())
-    ? realIpHeader.trim()
-    : (req.socket.remoteAddress || 'unknown');
-  const email = (req.body.username || req.body.email || '').toString().trim().toLowerCase();
-  const password = (req.body.password || '').toString();
+app.post('/api/v1/auth/token', async (req, res, next) => {
+  try {
+  // X-Real-IP and X-Forwarded-For are caller-controlled unless a trusted-proxy
+  // boundary is explicitly configured. Use the actual TCP peer for this limiter.
+  const clientIp = req.socket.remoteAddress || 'unknown';
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawEmail = typeof body.username === 'string' ? body.username : body.email;
+  const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (!email || email.length > 254 || !password || password.length > 128) {
+    return res.status(401).json({ detail: 'Неверный адрес электронной почты или пароль' });
+  }
 
   const rateLimitKey = `ecc:auth:login:${clientIp}`;
   const retryAfter = checkLoginRateLimit(rateLimitKey);
@@ -851,7 +913,8 @@ app.post('/api/v1/auth/token', (req, res) => {
   }
 
   const user = db.users.find(u => u.email.toLowerCase() === email);
-  if (!user || !user.is_active || !verifyPassword(password, user.password_hash)) {
+  const passwordMatches = await verifyPassword(password, user?.password_hash ?? DUMMY_PASSWORD_HASH);
+  if (!user || !user.is_active || !passwordMatches) {
     res.setHeader('WWW-Authenticate', 'Bearer');
     return res.status(401).json({ detail: 'Неверный адрес электронной почты или пароль' });
   }
@@ -869,6 +932,9 @@ app.post('/api/v1/auth/token', (req, res) => {
     token_type: 'bearer',
     expires_in: ACCESS_TOKEN_SECONDS
   });
+  } catch (error) {
+    next(error);
+  }
 });
 
 // Current User Me
@@ -890,23 +956,27 @@ app.get('/api/v1/auth/me', authenticate, (req, res) => {
 });
 
 // Change Password
-app.post('/api/v1/auth/change-password', authenticate, (req, res) => {
+app.post('/api/v1/auth/change-password', authenticate, async (req, res, next) => {
+  try {
   const user = (req as any).user as User;
   const { current_password, new_password } = req.body || {};
 
-  if (typeof current_password !== 'string' || !verifyPassword(current_password, user.password_hash)) {
+  if (typeof current_password !== 'string' || !(await verifyPassword(current_password, user.password_hash))) {
     return res.status(400).json({ detail: 'Неверный текущий пароль' });
   }
   if (typeof new_password !== 'string' || new_password.length < 12 || new_password.length > 128) {
     return res.status(422).json({ detail: 'Новый пароль должен содержать от 12 до 128 символов' });
   }
 
-  user.password_hash = hashPassword(new_password);
+  user.password_hash = await hashPassword(new_password);
   user.token_version += 1;
   saveDb();
 
   logAudit(user.organization_id, user.id, 'auth.change_password', 'user', user.id);
   res.json({ status: 'password_updated' });
+  } catch (error) {
+    next(error);
+  }
 });
 
 // Users Management
@@ -945,7 +1015,8 @@ app.get('/api/v1/users', authenticate, (req, res) => {
   res.json(users);
 });
 
-app.post('/api/v1/users', authenticate, (req, res) => {
+app.post('/api/v1/users', authenticate, async (req, res, next) => {
+  try {
   const user = (req as any).user as User;
   if (user.role !== 'admin') {
     return res.status(403).json({ detail: 'Только администратор может создавать пользователей' });
@@ -976,13 +1047,25 @@ app.post('/api/v1/users', authenticate, (req, res) => {
     });
   }
 
+  const passwordHash = await hashPassword(password);
+  if (db.users.some(u => u.email.toLowerCase() === cleanEmail)) {
+    return res.status(409).json({ detail: 'Пользователь с таким email уже существует' });
+  }
+  const latestEntitlements = getOrgEntitlements(user.organization_id);
+  if (latestEntitlements.limits.max_users !== null && latestEntitlements.usage.users >= latestEntitlements.limits.max_users) {
+    return res.status(403).json({
+      code: 'edition_quota_exceeded',
+      detail: `Достигнут лимит пользователей для ${latestEntitlements.edition_label} (${latestEntitlements.limits.max_users}). Активируйте коммерческую лицензию для расширения квоты.`
+    });
+  }
+
   db.counters.user += 1;
   const newUser: User = {
     id: db.counters.user,
     organization_id: user.organization_id,
     email: cleanEmail,
     full_name: cleanName,
-    password_hash: hashPassword(password),
+    password_hash: passwordHash,
     role,
     is_active: true,
     token_version: 1,
@@ -1007,6 +1090,9 @@ app.post('/api/v1/users', authenticate, (req, res) => {
     created_at: newUser.created_at,
     version: newUser.version
   });
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.patch('/api/v1/users/:id', authenticate, (req, res) => {
@@ -2234,23 +2320,24 @@ function validateAndVerifyBackupPayload(data: any) {
   }
 
   const computedDigest = computeBackupDigest(data);
-  let checksumStatus: 'verified' | 'not_present' = 'not_present';
-  if (data.integrity !== undefined) {
-    if (
-      !data.integrity ||
-      typeof data.integrity !== 'object' ||
-      data.integrity.algorithm !== 'sha256' ||
-      typeof data.integrity.digest !== 'string'
-    ) {
-      throw new Error('Некорректный блок integrity в файле резервной копии');
-    }
-    const providedBuf = Buffer.from(data.integrity.digest.toLowerCase(), 'utf-8');
-    const expectedBuf = Buffer.from(computedDigest.toLowerCase(), 'utf-8');
-    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
-      throw new Error('Нарушена контрольная сумма резервной копии (SHA-256 mismatch): файл повреждён или изменён');
-    }
-    checksumStatus = 'verified';
+  if (data.integrity === undefined) {
+    throw new Error('В файле резервной копии отсутствует обязательная контрольная сумма SHA-256');
   }
+  if (
+    !data.integrity ||
+    typeof data.integrity !== 'object' ||
+    data.integrity.algorithm !== 'sha256' ||
+    typeof data.integrity.digest !== 'string' ||
+    !/^[a-f0-9]{64}$/i.test(data.integrity.digest)
+  ) {
+    throw new Error('Некорректный блок integrity в файле резервной копии');
+  }
+  const providedBuf = Buffer.from(data.integrity.digest.toLowerCase(), 'utf-8');
+  const expectedBuf = Buffer.from(computedDigest.toLowerCase(), 'utf-8');
+  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    throw new Error('Нарушена контрольная сумма резервной копии (SHA-256 mismatch): файл повреждён или изменён');
+  }
+  const checksumStatus: 'verified' = 'verified';
 
   return {
     schema_version: String(data.schema_version || '1.0'),
@@ -2494,16 +2581,22 @@ app.post('/api/v1/system/backup/snapshots', authenticate, (req, res) => {
   if (user.role !== 'admin') {
     return res.status(403).json({ detail: 'Только администратор может создавать снимки резервных копий' });
   }
-  if (!fs.existsSync(BACKUPS_DIR)) {
-    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
-  }
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true, mode: 0o700 });
+  // Backups contain employee, asset and audit data; keep the directory private.
+  fs.chmodSync(BACKUPS_DIR, 0o700);
   const { digest, backupData } = buildOrgBackupPayload(user.organization_id);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const filename = `ecc-snapshot-org${user.organization_id}-${stamp}.json`;
   const filePath = path.resolve(BACKUPS_DIR, filename);
   const content = JSON.stringify(backupData, null, 2);
-  fs.writeFileSync(filePath, content, 'utf-8');
-  fs.writeFileSync(`${filePath}.sha256`, `${digest}  ${filename}\n`, 'utf-8');
+  try {
+    writeDatabaseAtomically(filePath, content);
+    writeDatabaseAtomically(`${filePath}.sha256`, `${digest}  ${filename}\\n`);
+  } catch (error) {
+    try { fs.unlinkSync(filePath); } catch { /* Preserve the original backup error. */ }
+    try { fs.unlinkSync(`${filePath}.sha256`); } catch { /* Preserve the original backup error. */ }
+    throw error;
+  }
 
   // Enforce retention limit per organization
   const allOrgFiles = fs
@@ -2790,14 +2883,14 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
     {
       id: 'secret_key',
       label: 'Ключ подписи токенов (ECC_SECRET_KEY)',
-      status: configuredSecret ? 'pass' : 'warn',
-      detail: configuredSecret ? 'Настроен пользовательский ключ (>= 32 байт)' : 'Используется dev-ключ по умолчанию; задайте ECC_SECRET_KEY для production'
+      status: 'pass',
+      detail: 'Настроен пользовательский ключ (>= 32 байт); запуск без него запрещён'
     },
     {
       id: 'license_signing_key',
       label: 'Ключ верификации офлайн-лицензий (ECC_LICENSE_SIGNING_KEY)',
       status: LICENSE_SIGNING.configured ? 'pass' : 'warn',
-      detail: LICENSE_SIGNING.configured ? 'Настроен выделенный ключ верификации (>= 32 байт)' : 'Используется dev-ключ верификации по умолчанию; задайте ECC_LICENSE_SIGNING_KEY'
+      detail: LICENSE_SIGNING.configured ? 'Настроен выделенный ключ верификации (>= 32 байт)' : 'Активация коммерческих лицензий отключена: задайте ECC_LICENSE_SIGNING_KEY'
     },
     {
       id: 'token_ttl',
@@ -2807,7 +2900,7 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
     },
     {
       id: 'rate_limit',
-      label: 'Ограничение попыток входа по X-Real-IP',
+      label: 'Ограничение попыток входа по адресу TCP-соединения',
       status: 'pass',
       detail: `${AUTH_RATE_LIMIT_MAX} попыток / ${AUTH_RATE_LIMIT_WINDOW_SECONDS} сек`
     },
@@ -2872,7 +2965,7 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
     readiness_checks,
     security_posture: [
       { id: 'headers', label: 'HTTP Security Headers (CSP, X-Frame-Options, nosniff, Referrer-Policy)', status: 'active' },
-      { id: 'rate_limit', label: `Защита входа от перебора паролей (${AUTH_RATE_LIMIT_MAX} попыток / ${AUTH_RATE_LIMIT_WINDOW_SECONDS} сек, X-Real-IP)`, status: 'active' },
+      { id: 'rate_limit', label: `Защита входа от перебора паролей (${AUTH_RATE_LIMIT_MAX} попыток / ${AUTH_RATE_LIMIT_WINDOW_SECONDS} сек, адрес TCP-соединения)`, status: 'active' },
       { id: 'token_revocation', label: `Короткие токены (${ACCESS_TOKEN_MINUTES} мин) и отзыв по token_version`, status: 'active' },
       { id: 'optimistic_locking', label: 'Оптимистическая блокировка версий и атомарный bulk-update', status: 'active' },
       { id: 'backup_sha256', label: 'Проверка контрольной суммы резервной копии SHA-256 до восстановления', status: 'active' },
@@ -2964,6 +3057,12 @@ app.post('/api/v1/system/license/activate', authenticate, (req, res) => {
   const user = (req as any).user as User;
   if (user.role !== 'admin') {
     return res.status(403).json({ detail: 'Только администратор может активировать лицензию' });
+  }
+  if (!LICENSE_SIGNING.configured) {
+    return res.status(503).json({
+      code: 'license_signing_not_configured',
+      detail: 'Активация коммерческих лицензий отключена: настройте ECC_LICENSE_SIGNING_KEY.'
+    });
   }
   const rawKey = typeof req.body?.license_key === 'string' ? req.body.license_key.trim() : '';
   if (!rawKey) {
@@ -3109,8 +3208,8 @@ app.get('/api/v1/enterprise/support-bundle', authenticate, (req, res) => {
     nodeVersion: process.version,
     uptimeSeconds: Math.round(process.uptime()),
     readinessChecks: [
-      { id: 'secret_key', label: 'Ключ подписи токенов', status: configuredSecret ? 'pass' : 'warn', detail: configuredSecret ? 'Configured' : 'Default dev key' },
-      { id: 'license_signing_key', label: 'Ключ верификации лицензий', status: LICENSE_SIGNING.configured ? 'pass' : 'warn', detail: LICENSE_SIGNING.configured ? 'Configured' : 'Default dev key' },
+      { id: 'secret_key', label: 'Ключ подписи токенов', status: 'pass', detail: 'Configured; startup is rejected when ECC_SECRET_KEY is missing' },
+      { id: 'license_signing_key', label: 'Ключ верификации лицензий', status: LICENSE_SIGNING.configured ? 'pass' : 'warn', detail: LICENSE_SIGNING.configured ? 'Configured' : 'Commercial license activation is disabled until ECC_LICENSE_SIGNING_KEY is configured' },
       { id: 'backup_retention', label: 'Снимки резервных копий', status: snapshots.length > 0 && corruptedSnapshots === 0 ? 'pass' : 'warn', detail: `${snapshots.length} snapshots, ${corruptedSnapshots} corrupted` },
       { id: 'recovery_drill', label: 'Учения DR', status: lastDrill && lastDrill.assessment === 'within_targets' ? 'pass' : 'warn', detail: lastDrill ? lastDrill.assessment : 'none' }
     ],
@@ -3147,6 +3246,13 @@ app.get('/api/v1/enterprise/support-bundle', authenticate, (req, res) => {
 // Return clean JSON 404 for unknown API paths instead of SPA HTML fallback
 app.use('/api/*', (_req, res) => {
   res.status(404).json({ detail: 'Маршрут API не найден' });
+});
+
+// Persistence and other synchronous route failures must never look like successful API writes.
+app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);
+  console.error('Unhandled request error:', err);
+  res.status(500).json({ detail: 'Внутренняя ошибка сервера. Результат операции не подтверждён.' });
 });
 
 // --- VITE DEV OR STATIC SERVING ---
