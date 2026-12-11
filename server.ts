@@ -816,6 +816,9 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'enterprise-control-center-api' });
 });
 
+// Constant dummy hash keeps unknown-account login attempts on the same scrypt path.
+const DUMMY_PASSWORD_HASH = 'scrypt:00112233445566778899aabbccddeeff:0404f34da1d70c81e43b5de36ac68bf0d73aa2bcf711831c5903645681afa73e7342848beae804eb99e86ef79a0a8c96929a87f61d36bbd8a24bcb810b557397';
+
 // Auth Login
 app.post('/api/v1/auth/token', async (req, res, next) => {
   try {
@@ -841,7 +844,8 @@ app.post('/api/v1/auth/token', async (req, res, next) => {
   }
 
   const user = db.users.find(u => u.email.toLowerCase() === email);
-  if (!user || !user.is_active || !(await verifyPassword(password, user.password_hash))) {
+  const passwordMatches = await verifyPassword(password, user?.password_hash ?? DUMMY_PASSWORD_HASH);
+  if (!user || !user.is_active || !passwordMatches) {
     res.setHeader('WWW-Authenticate', 'Bearer');
     return res.status(401).json({ detail: 'Неверный адрес электронной почты или пароль' });
   }
@@ -974,13 +978,27 @@ app.post('/api/v1/users', authenticate, async (req, res, next) => {
     });
   }
 
+  const passwordHash = await hashPassword(password);
+  // Recheck after the asynchronous scrypt operation to prevent concurrent duplicate
+  // creation and quota overrun requests from passing the earlier validation together.
+  if (db.users.some(u => u.email.toLowerCase() === cleanEmail)) {
+    return res.status(409).json({ detail: 'Пользователь с таким email уже существует' });
+  }
+  const latestEntitlements = getOrgEntitlements(user.organization_id);
+  if (latestEntitlements.limits.max_users !== null && latestEntitlements.usage.users >= latestEntitlements.limits.max_users) {
+    return res.status(403).json({
+      code: 'edition_quota_exceeded',
+      detail: `Достигнут лимит пользователей для ${latestEntitlements.edition_label} (${latestEntitlements.limits.max_users}). Активируйте коммерческую лицензию для расширения квоты.`
+    });
+  }
+
   db.counters.user += 1;
   const newUser: User = {
     id: db.counters.user,
     organization_id: user.organization_id,
     email: cleanEmail,
     full_name: cleanName,
-    password_hash: await hashPassword(password),
+    password_hash: passwordHash,
     role,
     is_active: true,
     token_version: 1,
