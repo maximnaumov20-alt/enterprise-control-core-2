@@ -3276,8 +3276,12 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ECC Server listening on http://0.0.0.0:${PORT}`);
+  const HOST = (process.env.ECC_HOST || '127.0.0.1').trim();
+  if (!HOST) {
+    throw new Error('ECC_HOST must be a non-empty bind address.');
+  }
+  app.listen(PORT, HOST, () => {
+    console.log(`ECC Server listening on http://${HOST}:${PORT}`);
   });
 }
 
