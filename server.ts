@@ -3116,8 +3116,8 @@ app.get('/api/v1/enterprise/support-bundle', authenticate, (req, res) => {
     nodeVersion: process.version,
     uptimeSeconds: Math.round(process.uptime()),
     readinessChecks: [
-      { id: 'secret_key', label: 'Ключ подписи токенов', status: configuredSecret ? 'pass' : 'warn', detail: configuredSecret ? 'Configured' : 'Default dev key' },
-      { id: 'license_signing_key', label: 'Ключ верификации лицензий', status: LICENSE_SIGNING.configured ? 'pass' : 'warn', detail: LICENSE_SIGNING.configured ? 'Configured' : 'Default dev key' },
+      { id: 'secret_key', label: 'Ключ подписи токенов', status: 'pass', detail: 'Configured; startup is rejected when ECC_SECRET_KEY is missing' },
+      { id: 'license_signing_key', label: 'Ключ верификации лицензий', status: LICENSE_SIGNING.configured ? 'pass' : 'warn', detail: LICENSE_SIGNING.configured ? 'Configured' : 'Commercial license activation is disabled until ECC_LICENSE_SIGNING_KEY is configured' },
       { id: 'backup_retention', label: 'Снимки резервных копий', status: snapshots.length > 0 && corruptedSnapshots === 0 ? 'pass' : 'warn', detail: `${snapshots.length} snapshots, ${corruptedSnapshots} corrupted` },
       { id: 'recovery_drill', label: 'Учения DR', status: lastDrill && lastDrill.assessment === 'within_targets' ? 'pass' : 'warn', detail: lastDrill ? lastDrill.assessment : 'none' }
     ],
