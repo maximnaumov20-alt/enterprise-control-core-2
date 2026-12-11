@@ -445,6 +445,40 @@ async function assertTenantIsolation(tsxBin: string) {
     assert.equal(backup.organization.id, 1);
     assert.deepEqual(backup.assets.map((asset: any) => asset.id), [101]);
     assert.equal(JSON.stringify(backup).includes('Tenant Two'), false);
+
+    // Restore must round-trip only the authenticated tenant's business data.
+    const changedAsset = await fetch(`${baseUrl}/api/v1/assets/101`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expected_version: 1, name: 'Temporarily changed asset' })
+    });
+    assert.equal(changedAsset.status, 200);
+    const restoreResponse = await fetch(`${baseUrl}/api/v1/system/restore`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(backup)
+    });
+    assert.equal(restoreResponse.status, 200, 'A verified tenant backup must restore successfully.');
+    const restoredAsset = await tenantGet('/api/v1/assets/101', tokenOne);
+    assert.equal(restoredAsset.status, 200);
+    assert.equal(restoredAsset.json.name, 'Tenant One Asset');
+    const tenantTwoAfterRestore = await tenantGet('/api/v1/assets/202', tokenTwo);
+    assert.equal(tenantTwoAfterRestore.status, 200);
+    assert.equal(tenantTwoAfterRestore.json.name, 'Tenant Two Asset',
+      'Restoring tenant one must not modify tenant two records.');
+
+    // A checksum mismatch must be rejected before any collection is mutated.
+    const tamperedBackup = structuredClone(backup);
+    tamperedBackup.assets[0].name = 'Tampered asset';
+    const rejectedRestore = await fetch(`${baseUrl}/api/v1/system/restore`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(tamperedBackup)
+    });
+    assert.equal(rejectedRestore.status, 422);
+    const assetAfterRejectedRestore = await tenantGet('/api/v1/assets/101', tokenOne);
+    assert.equal(assetAfterRejectedRestore.json.name, 'Tenant One Asset',
+      'A checksum-invalid backup must not change persisted business data.');
   } finally {
     if (proc.pid && proc.exitCode === null) proc.kill('SIGTERM');
     await sleep(200);
