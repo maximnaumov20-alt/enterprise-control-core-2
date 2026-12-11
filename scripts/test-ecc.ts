@@ -773,6 +773,33 @@ async function runTests() {
     });
     assert.equal(restoreTampered.status, 422);
 
+    const checksumMissing = structuredClone(backupJson);
+    delete checksumMissing.integrity;
+    const verifyMissingChecksum = await apiJson('/api/v1/system/backup/verify', adminToken, {
+      method: 'POST',
+      body: JSON.stringify(checksumMissing)
+    });
+    assert.equal(verifyMissingChecksum.status, 422, 'Backup verification must reject files without a checksum.');
+    const restoreMissingChecksum = await apiJson('/api/v1/system/restore', adminToken, {
+      method: 'POST',
+      body: JSON.stringify(checksumMissing)
+    });
+    assert.equal(restoreMissingChecksum.status, 422, 'Restore must never accept a backup without a checksum.');
+
+    const postBackupAsset = await apiJson('/api/v1/assets', editorToken, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Must Be Removed By Restore', asset_tag: 'TST-RESTORE-01', category: 'Test' })
+    });
+    assert.equal(postBackupAsset.status, 201);
+    const validRestore = await apiJson('/api/v1/system/restore', adminToken, {
+      method: 'POST',
+      body: JSON.stringify(backupJson)
+    });
+    assert.equal(validRestore.status, 200, 'A verified backup must restore successfully.');
+    const afterRestoreAssets = await apiJson('/api/v1/assets', editorToken);
+    assert.equal(afterRestoreAssets.json.some((asset: any) => asset.asset_tag === 'TST-RESTORE-01'), false,
+      'Restore must replace the organization data with the verified backup snapshot.');
+
     // Create 3 snapshots with retention limit 2 -> only 2 newest remain
     const snap1 = await apiJson('/api/v1/system/backup/snapshots', adminToken, { method: 'POST' });
     assert.equal(snap1.status, 201);
@@ -787,6 +814,11 @@ async function runTests() {
     assert.equal(snapsList.status, 200);
     assert.equal(snapsList.json.length, 2);
     assert.equal(snapsList.json[0].integrity_status, 'verified');
+    const backupsDir = path.join(tmpDataDir, 'backups');
+    assert.equal(fs.statSync(backupsDir).mode & 0o777, 0o700, 'Backup directory must be private (0700).');
+    const latestSnapshotPath = path.join(backupsDir, snapsList.json[0].filename);
+    assert.equal(fs.statSync(latestSnapshotPath).mode & 0o777, 0o600, 'Snapshot must be private (0600).');
+    assert.equal(fs.statSync(`${latestSnapshotPath}.sha256`).mode & 0o777, 0o600, 'Checksum sidecar must be private (0600).');
 
     const snapDownload = await fetch(`${BASE_URL}/api/v1/system/backup/snapshots/${encodeURIComponent(snapsList.json[0].filename)}/download`, {
       headers: { Authorization: `Bearer ${adminToken}` }
