@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
+set -Ee -o pipefail
 umask 077
 
 [ -n "$ECC_DATA_DIR" ] || { echo "Set ECC_DATA_DIR." >&2; exit 1; }
@@ -28,7 +28,11 @@ ACTUAL_DIGEST="$(sha256sum "$BACKUP" | awk '{print $1}')"
 [ "$EXPECTED_DIGEST" = "$ACTUAL_DIGEST" ] || { echo "Backup SHA-256 mismatch." >&2; exit 1; }
 
 TARGET="$(realpath -m "$ECC_DATA_DIR")"
+[ "$TARGET" != "/" ] || { echo "Refusing to replace the filesystem root." >&2; exit 1; }
 [ ! -L "$ECC_DATA_DIR" ] || { echo "Refusing to replace a symlink data directory." >&2; exit 1; }
+case "$BACKUP" in
+  "$TARGET/"*) echo "Restore backup must be outside ECC_DATA_DIR." >&2; exit 1 ;;
+esac
 PARENT="$(dirname "$TARGET")"
 mkdir -p "$PARENT"
 WORK="$(mktemp -d "$PARENT/.ecc-restore.XXXXXX")"
