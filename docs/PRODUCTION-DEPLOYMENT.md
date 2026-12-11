@@ -1,6 +1,6 @@
 # Production deployment checklist
 
-**ECC is not production-ready.** The repository currently ships a standalone Node.js/Express + Vite application. It does not contain a maintained Dockerfile, Compose stack, Nginx gateway, PostgreSQL service or Redis service. Older references to those components described an abandoned target architecture and must not be used as deployment instructions.
+**ECC is not production-ready.** The repository currently ships a standalone Node.js/Express + Vite application. It does not contain a maintained Dockerfile, Compose stack, preconfigured Nginx service, PostgreSQL service or Redis service. Older references to those components described an abandoned target architecture and must not be used as deployment instructions.
 
 ## Supported deployment shape for a controlled internal test
 
