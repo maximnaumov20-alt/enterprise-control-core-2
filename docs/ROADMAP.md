@@ -1,49 +1,52 @@
 # Product roadmap
 
-## Phase 0 - foundation
-- [x] Public repository and initial project structure
-- [x] FastAPI service and health endpoint
-- [x] Basic asset CRUD API
-- [x] Local PostgreSQL Docker Compose stack
-- [x] Automated tests and CI workflow
-- [x] Versioned database migrations
+## Текущая архитектура
 
-## Phase 1 - usable Community Edition
-- [x] Authentication and secure password handling
-- [x] Organization and user foundation
-- [x] Departments and employee directory foundation
-- [x] Tenant isolation and role-based access control
-- [x] Tenant-scoped asset CSV import/export with validation and spreadsheet-formula protection
-- [x] Tenant-scoped software licence register
-- [x] Maintenance request workflow
-- [x] Basic audit events
-- [x] Asset inventory web interface with sign-in and role-aware controls
-- [x] Administrator UI for user accounts and audit history
-- [x] Authenticated password change
-- [x] Per-user access-token invalidation after password or account-active-state changes
+Рабочая ветка проекта — Node.js 22+ / TypeScript / Express + React/Vite с JSON-файлом состояния. Старые пункты о FastAPI, PostgreSQL, Redis и Docker Compose отражали ранний целевой дизайн и не описывают текущий runtime.
 
-## Phase 2 - operational readiness
-- [ ] Backup and restore procedures (SHA-256 signed JSON backup/restore, non-destructive Dry-Run verification, local snapshot store with `.sha256` sidecar & retention rotation, and audited RTO/RPO recovery drill reports implemented; external host cron scheduling and off-site S3 replication depend on target infrastructure)
-- [x] Structured logs and monitoring
-- [x] Baseline frontend security headers
-- [x] Login rate limiting with shared Redis counters
-- [x] Additional API security headers and deployment hardening
-- [x] Python and npm dependency vulnerability scanning in GitHub Actions (`pip-audit`, `npm audit`)
-- [x] Container image vulnerability scanning for unfixed critical vulnerabilities with Trivy
-- [x] Automated PostgreSQL integration coverage in Docker Compose CI (API smoke tests, tenant-backed records, and encrypted backup/restore recovery)
-- [x] Installation and upgrade documentation
-- [ ] Independent security review
+## Phase 0 — foundation
+
+- [x] Публичный репозиторий и структура приложения
+- [x] Express API и health endpoint
+- [x] JSON persistence с атомарной записью и fail-closed startup
+- [x] CI на Bun: install, TypeScript, integration tests, production build
+
+## Phase 1 — Community Edition
+
+- [x] Аутентификация и scrypt password hashing
+- [x] Организации, пользователи, роли и tenant scoping
+- [x] Подразделения и сотрудники
+- [x] Активы, программные лицензии и заявки на обслуживание
+- [x] CSV import/export с валидацией и spreadsheet-formula neutralization
+- [x] Базовые audit events
+- [x] Интерфейс React и role-aware controls
+- [x] Password change и массовый отзыв токенов пользователя через token_version
+
+## Phase 2 — operational hardening
+
+- [x] SHA-256 tenant-scoped API backup/restore и локальные snapshots
+- [x] Restore validation и тест round-trip восстановления
+- [x] Recovery drill reports с RTO/RPO измерениями
+- [x] Базовые structured logs, telemetry и HTTP security headers
+- [x] Login throttling для одного процесса по TCP peer address
+- [x] Bootstrap admin и удаление tracked runtime/demo database
+- [x] Tenant-isolation integration tests
+- [ ] Распределённый rate limiter/shared store
+- [ ] Полный зашифрованный off-host backup/restore всего ECC_DATA_DIR
+- [ ] Проверенный deployment package и service supervision для целевых ОС
+- [ ] Независимый security review и penetration test
+- [ ] MFA, account recovery и refresh-token rotation
+- [ ] Tamper-evident audit storage
 
 ## Licensing and release governance
-- [ ] Complete third-party dependency and bundled-asset licence/provenance audit (initial audit register and release checklist added; lockfiles, release SBOM and verified notices still pending)
-- [ ] Complete dependency and release SBOM governance (hashed runtime and development Python lockfiles are generated; Docker, CI and security audit consume the split locks; CI publishes provisional CycloneDX SBOM artifacts for both container images; source inventory, verified notices and release archival remain pending)
-- [ ] Finalize Community licence, commercial agreement and contributor terms with qualified legal review
 
-## Phase 3 - commercial edition
-- [x] Define and document Community/Enterprise boundaries (`docs/EDITION-BOUNDARIES.md`)
-- [x] Separate private commercial modules (`server/licensing.ts`)
-- [x] Licence service and offline activation design (signed `ECC1` tokens, expiry & org-binding enforcement, runtime quotas)
-- [ ] Enterprise integrations and reporting (SLA & compliance report JSON/CSV implemented; external ERP/ITSM/billing connectors pending)
-- [ ] Support and subscription operations (sanitized Support Bundle export implemented; external billing portal & commercial operations pending)
+- [x] Community/Professional/Enterprise feature boundaries и runtime quotas
+- [x] ECC1 offline license verification в серверном контуре
+- [ ] Асимметричная подпись ECC1 перед любым переносом verification в недоверенную клиентскую среду
+- [ ] Полный dependency/asset provenance audit и release SBOM archival
+- [ ] Юридическая проверка Community/commercial licensing и contributor terms
+- [ ] Коммерческие billing/support operations и внешние ERP/ITSM integrations
 
-Commercial functionality must not be represented as implemented until it exists, is tested and is documented.
+## Production gate
+
+ECC не считается production-ready до завершения независимого аудита, проверки полного off-host restore, сетевой конфигурации, мониторинга, secret management и операционных процедур. Успешный CI подтверждает только автоматические проверки в репозитории.
