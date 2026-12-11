@@ -38,7 +38,7 @@ ECC — проект ранней стадии разработки. Налич�
 ## Известные оставшиеся блокеры
 
 - Нет распределённого rate limiter/shared store.
-- Нет проверенного автоматического off-host backup/restore для полного ECC_DATA_DIR.
+- Есть ручные age-encrypted full-instance backup/restore scripts для Linux/systemd; автоматического расписания, off-host storage governance и сертифицированного restore пока нет.
 - Нет MFA и безопасного восстановления учётных записей.
 - Нет независимого аудита и penetration test.
 - Нет tamper-evident хранения audit trail.
