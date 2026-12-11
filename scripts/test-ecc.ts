@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { signOfflineLicenseToken } from '../server/licensing';
+import { resolveLicenseSigningKey, signOfflineLicenseToken } from '../server/licensing';
 import { hashPassword, verifyPassword } from '../server/password';
 import { writeDatabaseAtomically } from '../server/persistence';
 
@@ -81,6 +81,100 @@ function assertAtomicDatabasePersistence() {
     assert.deepEqual(leftovers, [], 'Failed writes must clean up temporary files.');
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+async function assertSigningKeysFailClosed(tsxBin: string) {
+  const missingTokenKeyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-no-token-key-'));
+  const missingTokenKeyProc = spawn(tsxBin, ['server.ts'], {
+    env: {
+      ...process.env,
+      ECC_PORT: '3994',
+      ECC_DATA_DIR: missingTokenKeyDir,
+      ECC_DISABLE_VITE: 'true',
+      ECC_SECRET_KEY: '',
+      ECC_LICENSE_SIGNING_KEY: TEST_LICENSE_SIGNING_KEY,
+      ECC_BOOTSTRAP_ADMIN_EMAIL: 'keytest@example.com',
+      ECC_BOOTSTRAP_ADMIN_NAME: 'Key Test Admin',
+      ECC_BOOTSTRAP_ADMIN_PASSWORD: 'KeyTestBootstrapPassword123!'
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let missingTokenStderr = '';
+  missingTokenKeyProc.stderr.on('data', chunk => { missingTokenStderr += chunk.toString(); });
+  try {
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        missingTokenKeyProc.kill('SIGKILL');
+        reject(new Error('Server did not exit after missing ECC_SECRET_KEY.'));
+      }, 10000);
+      missingTokenKeyProc.once('exit', code => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.notEqual(exitCode, 0, 'Server must refuse to start without ECC_SECRET_KEY.');
+    assert.match(missingTokenStderr, /ECC_SECRET_KEY must be configured/i);
+  } finally {
+    if (missingTokenKeyProc.pid && missingTokenKeyProc.exitCode === null) missingTokenKeyProc.kill('SIGKILL');
+    fs.rmSync(missingTokenKeyDir, { recursive: true, force: true });
+  }
+
+  const missingLicenseKeyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-no-license-key-'));
+  const port = 3993;
+  const missingLicenseKeyProc = spawn(tsxBin, ['server.ts'], {
+    env: {
+      ...process.env,
+      ECC_PORT: String(port),
+      ECC_DATA_DIR: missingLicenseKeyDir,
+      ECC_DISABLE_VITE: 'true',
+      ECC_SECRET_KEY: 'ecc-token-key-required-test-secret-at-least-32-bytes',
+      ECC_LICENSE_SIGNING_KEY: '',
+      ECC_BOOTSTRAP_ADMIN_EMAIL: 'license-test@example.com',
+      ECC_BOOTSTRAP_ADMIN_NAME: 'License Test Admin',
+      ECC_BOOTSTRAP_ADMIN_PASSWORD: 'LicenseTestBootstrapPassword123!'
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let licenseStderr = '';
+  missingLicenseKeyProc.stderr.on('data', chunk => { licenseStderr += chunk.toString(); });
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 75; attempt += 1) {
+      try {
+        const health = await fetch(`${baseUrl}/health`);
+        if (health.ok) { ready = true; break; }
+      } catch { /* server is still starting */ }
+      await sleep(200);
+    }
+    assert.equal(ready, true, `Server with no commercial license key should still start: ${licenseStderr}`);
+    const loginResponse = await fetch(`${baseUrl}/api/v1/auth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ username: 'license-test@example.com', password: 'LicenseTestBootstrapPassword123!' })
+    });
+    assert.equal(loginResponse.status, 200);
+    const token = (await loginResponse.json() as any).access_token as string;
+    const activation = await fetch(`${baseUrl}/api/v1/system/license/activate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ license_key: 'ECC1.invalid.signature' })
+    });
+    assert.equal(activation.status, 503, 'Commercial license activation must be disabled without its signing key.');
+    assert.equal((await activation.json() as any).code, 'license_signing_not_configured');
+  } finally {
+    if (missingLicenseKeyProc.pid && missingLicenseKeyProc.exitCode === null) missingLicenseKeyProc.kill('SIGTERM');
+    fs.rmSync(missingLicenseKeyDir, { recursive: true, force: true });
+  }
+
+  const originalLicenseKey = process.env.ECC_LICENSE_SIGNING_KEY;
+  try {
+    delete process.env.ECC_LICENSE_SIGNING_KEY;
+    assert.deepEqual(resolveLicenseSigningKey(), { key: '', configured: false });
+  } finally {
+    if (originalLicenseKey === undefined) delete process.env.ECC_LICENSE_SIGNING_KEY;
+    else process.env.ECC_LICENSE_SIGNING_KEY = originalLicenseKey;
   }
 }
 
@@ -269,6 +363,7 @@ async function runTests() {
   const passwordHash = await hashPassword('StrongTestPassword123!');
   assert.equal(await verifyPassword('StrongTestPassword123!', passwordHash), true);
   assert.equal(await verifyPassword('WrongPassword123!', passwordHash), false);
+  await assertSigningKeysFailClosed(tsxBin);
   await assertMissingBootstrapFailsClosed(tsxBin);
   await assertCorruptDatabaseFailsClosed(tsxBin);
   await assertLegacyDemoAccountsMigrateWithBackup(tsxBin);
