@@ -69,10 +69,12 @@ function assertAtomicDatabasePersistence() {
 
     const blockedTarget = path.join(tempDir, 'blocked-target');
     fs.mkdirSync(blockedTarget);
+    let rollbackCalled = false;
     assert.throws(
-      () => writeDatabaseAtomically(blockedTarget, '{"mustNotPersist":true}'),
+      () => writeDatabaseAtomically(blockedTarget, '{"mustNotPersist":true}', () => { rollbackCalled = true; }),
       'A failed rename must be reported to the caller.'
     );
+    assert.equal(rollbackCalled, true, 'A failed persistence attempt must trigger in-memory rollback.');
     assert.equal(fs.statSync(blockedTarget).isDirectory(), true,
       'A failed write must not damage the existing destination.');
     const leftovers = fs.readdirSync(tempDir).filter(name => name.endsWith('.tmp'));
