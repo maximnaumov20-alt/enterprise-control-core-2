@@ -2,9 +2,9 @@ name: CI Pipeline
 
 on:
   push:
-    branches: [main, fix/password-and-database-fail-closed, security/admin-bootstrap-no-demo-users]
+    branches: [main, security/admin-bootstrap-no-demo-users]
   pull_request:
-    branches: [main, fix/password-and-database-fail-closed]
+    branches: [main]
 
 permissions:
   contents: read
