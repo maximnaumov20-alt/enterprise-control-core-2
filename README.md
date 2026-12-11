@@ -11,7 +11,7 @@
 - **Хранилище:** JSON-файл ECC_DATA_DIR/ecc_store.json; локальные снимки в ECC_DATA_DIR/backups/.
 - **Аутентификация:** пароли scrypt, короткоживущие HMAC-SHA256 bearer-токены, отзыв токенов через token_version.
 - **Авторизация:** роли admin, editor, viewer; API-операции ограничены организацией пользователя.
-- **Login throttling:** локальный in-memory fixed-window counter на процесс, ключ по TCP peer address. Он не распределён между несколькими workers/репликами и не доверяет заголовкам, переданным клиентом.
+- **Login throttling:** локальный in-memory fixed-window counter на процесс. По умолчанию ключ по TCP peer address; для reverse proxy можно явно задать ECC_TRUSTED_PROXY_IPS (точные IP) при условии, что proxy перезаписывает X-Real-IP. X-Forwarded-For не используется. Между workers/репликами счётчик не распределяется.
 - **Лицензирование:** проверка ECC1 HMAC-SHA256 выполняется серверным кодом; отдельный ECC_LICENSE_SIGNING_KEY обязателен для активации. Не распространяйте этот секрет вместе с клиентским ПО.
 
 ## Требования и запуск
@@ -42,6 +42,7 @@
 - ECC_BOOTSTRAP_ADMIN_EMAIL, ECC_BOOTSTRAP_ADMIN_NAME, ECC_BOOTSTRAP_ADMIN_PASSWORD — нужны при первом запуске пустой БД или миграции старой БД.
 - ACCESS_TOKEN_MINUTES — 5–60 минут.
 - AUTH_RATE_LIMIT_MAX, AUTH_RATE_LIMIT_WINDOW_SECONDS — локальный лимит входа.
+- ECC_TRUSTED_PROXY_IPS — необязательный список точных IP непосредственных доверенных proxy peers; CIDR не поддерживается.
 - CORS_ORIGINS — точные разрешённые origins; wildcard запрещён.
 - ECC_BACKUP_RETENTION_COUNT — число локальных снимков на организацию.
 - ECC_STRUCTURED_LOGS — JSON-логи в stdout при значении true.
