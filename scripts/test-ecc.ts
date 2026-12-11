@@ -387,7 +387,7 @@ async function runTests() {
       ECC_BOOTSTRAP_ADMIN_NAME: 'ECC Test Administrator',
       ECC_BOOTSTRAP_ADMIN_PASSWORD: 'TestBootstrapPassword123!',
       ACCESS_TOKEN_MINUTES: '20',
-      AUTH_RATE_LIMIT_MAX: '5',
+      AUTH_RATE_LIMIT_MAX: '8',
       AUTH_RATE_LIMIT_WINDOW_SECONDS: '60',
       ECC_BACKUP_RETENTION_COUNT: '2',
       CORS_ORIGINS: 'https://ecc.example.com'
@@ -450,25 +450,6 @@ async function runTests() {
     assert.equal(adminLogin.json.expires_in, 1200);
     const adminToken = adminLogin.json.access_token as string;
     console.log('✓ 3. Auth 401 WWW-Authenticate & 20-minute JWT/Bearer TTL (1200s)');
-
-    // 4. Login rate limit by X-Real-IP (ignoring spoofed X-Forwarded-For)
-    for (let i = 0; i < 5; i += 1) {
-      const attempt = await login('admin.test@example.com', 'wrong-pass', {
-        'X-Real-IP': '198.51.100.77',
-        'X-Forwarded-For': `203.0.113.${i + 1}`
-      });
-      assert.equal(attempt.status, 401);
-    }
-    const rateLimited = await login('admin.test@example.com', 'wrong-pass', {
-      'X-Real-IP': '198.51.100.77',
-      'X-Forwarded-For': '203.0.113.250'
-    });
-    assert.equal(rateLimited.status, 429);
-    assert.ok(Number(rateLimited.headers.get('retry-after')) >= 1);
-
-    const separateIp = await login('admin.test@example.com', 'wrong-pass', { 'X-Real-IP': '198.51.100.88' });
-    assert.equal(separateIp.status, 401);
-    console.log('✓ 4. Login rate limit keyed by X-Real-IP (ignoring spoofed X-Forwarded-For)');
 
     // 5. User creation, duplicate email 409, weak password 422, disable/re-enable token revocation, password change revocation
     const dupUser = await apiJson('/api/v1/users', adminToken, {
@@ -538,6 +519,21 @@ async function runTests() {
 
     const viewerLogin = await login('viewer.test@example.com', 'ViewerPassword123!', { 'X-Real-IP': '198.51.100.23' });
     assert.equal(viewerLogin.status, 200);
+
+    // 4. Spoofed proxy headers cannot create a separate rate-limit identity.
+    const beforeLimit = await login('admin.test@example.com', 'wrong-pass', {
+      'X-Real-IP': '198.51.100.77',
+      'X-Forwarded-For': '203.0.113.1'
+    });
+    assert.equal(beforeLimit.status, 401);
+    const spoofedIp = await login('admin.test@example.com', 'wrong-pass', {
+      'X-Real-IP': '198.51.100.88',
+      'X-Forwarded-For': '203.0.113.2'
+    });
+    assert.equal(spoofedIp.status, 429);
+    assert.ok(Number(spoofedIp.headers.get('retry-after')) >= 1);
+    console.log('✓ 4. Login rate limit ignores caller-supplied proxy IP headers');
+
     const viewerToken = viewerLogin.json.access_token as string;
     console.log('✓ 5. User validation, disable/re-enable token revocation & password change revocation');
 
