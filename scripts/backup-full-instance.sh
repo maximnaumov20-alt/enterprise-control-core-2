@@ -31,10 +31,13 @@ case "$DEST/" in
 esac
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-NAME="ecc-full-$STAMP.tar.gz.age"
-FINAL="$DEST/$NAME"
 TMP_DIR="$(mktemp -d "$DEST/.ecc-backup.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
+# Include the unique mktemp suffix so two backups started in the same second
+# cannot overwrite one another.
+RUN_ID="${TMP_DIR##*.ecc-backup.}"
+NAME="ecc-full-$STAMP-$RUN_ID.tar.gz.age"
+FINAL="$DEST/$NAME"
 TMP_ARCHIVE="$TMP_DIR/$NAME"
 
 tar -czf - -C "$SOURCE" . | age -r "$AGE_RECIPIENT" -o "$TMP_ARCHIVE"
@@ -42,8 +45,10 @@ chmod 600 "$TMP_ARCHIVE"
 DIGEST="$(sha256sum "$TMP_ARCHIVE" | awk '{print $1}')"
 printf '%s  %s\n' "$DIGEST" "$NAME" > "$TMP_DIR/$NAME.sha256"
 chmod 600 "$TMP_DIR/$NAME.sha256"
-mv "$TMP_ARCHIVE" "$FINAL"
+# Publish the checksum first and the archive last. The archive is the visible
+# completion marker, so consumers never see a final archive without its sidecar.
 mv "$TMP_DIR/$NAME.sha256" "$FINAL.sha256"
+mv "$TMP_ARCHIVE" "$FINAL"
 
 echo "Encrypted full-instance backup created: $FINAL"
 echo "SHA-256 sidecar: $FINAL.sha256"
