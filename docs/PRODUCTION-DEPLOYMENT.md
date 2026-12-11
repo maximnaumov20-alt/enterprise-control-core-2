@@ -17,7 +17,7 @@ This is a deployment outline, not an installer or a production-certified topolog
 
 - The application defaults to 127.0.0.1:3000; it must not be exposed directly to the public internet.
 - If the reverse proxy is on another host, explicitly set ECC_HOST to a private interface address and firewall the listener to that proxy's source address.
-- The application does not trust X-Real-IP or X-Forwarded-For; its in-memory login limiter sees the TCP peer. Behind a proxy, this may be the proxy address for all users.
+- By default the application ignores X-Real-IP and X-Forwarded-For. For a directly connected local Nginx proxy, set ECC_TRUSTED_PROXY_IPS=127.0.0.1 only when Nginx overwrites X-Real-IP with $remote_addr. For a remote proxy, allowlist only its exact source IP and firewall the app listener to that proxy. CIDR ranges and X-Forwarded-For parsing are not supported. The limiter remains process-local.
 - Do not use wildcard CORS. Set CORS_ORIGINS to the exact browser origin(s), including scheme and port where applicable.
 - Configure TLS, secure protocol versions, request size/time limits, access logging and HTTP-to-HTTPS redirects at the reverse proxy.
 
