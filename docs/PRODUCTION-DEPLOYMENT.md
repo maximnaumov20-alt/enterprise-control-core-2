@@ -39,14 +39,16 @@ For a new database, set ECC_BOOTSTRAP_ADMIN_EMAIL, ECC_BOOTSTRAP_ADMIN_NAME and 
 
 The authenticated API backup/restore endpoints operate on business data for one organization. They do not include users/password hashes, ECC commercial license state, environment secrets or the full instance state. SHA-256 verifies content integrity, not authenticity.
 
-For a full-instance backup:
-1. Stop the ECC process cleanly and verify it has exited.
-2. Copy the entire ECC_DATA_DIR to encrypted off-host storage.
-3. Store the required environment secrets separately in a secret manager.
-4. Record the application commit/version alongside the backup.
-5. Restore into an isolated host and verify database readability, administrator access, organization data and application health before declaring recovery complete.
+For a manual encrypted full-instance backup on a Linux host managed by systemd:
+1. Install age and create an age recipient/identity pair. Keep the private identity outside the ECC host.
+2. Stop the ECC systemd unit and verify it is inactive.
+3. Set ECC_DATA_DIR, ECC_BACKUP_DIR (a mounted off-host destination), ECC_BACKUP_SERVICE and AGE_RECIPIENT.
+4. Run scripts/backup-full-instance.sh. It refuses to run while the configured service is active, writes an age-encrypted tar archive and SHA-256 sidecar, and restricts output permissions.
+5. Store ECC_SECRET_KEY, ECC_LICENSE_SIGNING_KEY and other service secrets separately in a secret manager. Record the application commit/version alongside the backup.
+6. For a restore drill, use an isolated host, stop its ECC service, set ECC_DATA_DIR, ECC_BACKUP_SERVICE, AGE_IDENTITY_FILE and ECC_BACKUP_FILE, then run scripts/restore-full-instance.sh. It verifies the sidecar, decrypts into a staging directory, rejects unsafe archive paths, checks JSON syntax and retains the previous data directory as a rollback copy.
+7. Start ECC only after verifying the restored version, secrets, administrator access, organization data and application health.
 
-This repository does not yet provide an automated encrypted off-host backup scheduler or certified full-instance restore. Do not claim RPO/RTO compliance until real timed restore drills have been completed.
+These scripts provide a manual systemd/age workflow, not an automated schedule or certification. The operator must independently verify that ECC_BACKUP_DIR is genuinely off-host and protected. Do not claim RPO/RTO compliance until real timed restore drills have been completed.
 
 ## Operations and release gate
 
