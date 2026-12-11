@@ -331,7 +331,8 @@ function getBootstrapAdminConfig(): BootstrapAdminConfig {
   return { email, fullName, password };
 }
 
-function createInitialDatabase(admin: BootstrapAdminConfig): EccDatabase {
+async function createInitialDatabase(admin: BootstrapAdminConfig): Promise<EccDatabase> {
+  const adminPasswordHash = await hashPassword(admin.password);
   const now = new Date().toISOString();
   return {
     securityBootstrapVersion: 1,
@@ -344,7 +345,7 @@ function createInitialDatabase(admin: BootstrapAdminConfig): EccDatabase {
         organization_id: 1,
         email: admin.email,
         full_name: admin.fullName,
-        password_hash: hashPassword(admin.password),
+        password_hash: adminPasswordHash,
         role: 'admin',
         is_active: true,
         token_version: 1,
@@ -674,10 +675,11 @@ try {
       if (duplicate) throw new Error('Bootstrap administrator email is already assigned to another active account.');
 
       const backupPath = backupDatabaseBeforeMigration(raw);
+      const bootstrapPasswordHash = await hashPassword(adminConfig.password);
       if (legacyAdmin) {
         legacyAdmin.email = adminConfig.email;
         legacyAdmin.full_name = adminConfig.fullName;
-        legacyAdmin.password_hash = hashPassword(adminConfig.password);
+        legacyAdmin.password_hash = bootstrapPasswordHash;
         legacyAdmin.is_active = true;
         legacyAdmin.token_version += 1;
         legacyAdmin.version += 1;
@@ -690,7 +692,7 @@ try {
           organization_id: organizationId,
           email: adminConfig.email,
           full_name: adminConfig.fullName,
-          password_hash: hashPassword(adminConfig.password),
+          password_hash: bootstrapPasswordHash,
           role: 'admin',
           is_active: true,
           token_version: 1,
@@ -703,7 +705,7 @@ try {
         if (legacyUser.id === legacyAdmin?.id) continue;
         legacyUser.email = `disabled-legacy-${legacyUser.id}@invalid.invalid`;
         legacyUser.full_name = 'Deactivated legacy demo account';
-        legacyUser.password_hash = hashPassword(crypto.randomBytes(32).toString('hex'));
+        legacyUser.password_hash = await hashPassword(crypto.randomBytes(32).toString('hex'));
         legacyUser.is_active = false;
         legacyUser.token_version += 1;
         legacyUser.version += 1;
@@ -715,7 +717,7 @@ try {
   } else {
     const adminConfig = getBootstrapAdminConfig();
     fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-    db = createInitialDatabase(adminConfig);
+    db = await createInitialDatabase(adminConfig);
     writeDatabaseAtomically(DB_FILE, JSON.stringify(db, null, 2));
   }
 } catch (err) {
@@ -880,14 +882,23 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'enterprise-control-center-api' });
 });
 
+// Constant dummy hash keeps unknown-account login attempts on the same scrypt path.
+const DUMMY_PASSWORD_HASH = 'scrypt:00112233445566778899aabbccddeeff:0404f34da1d70c81e43b5de36ac68bf0d73aa2bcf711831c5903645681afa73e7342848beae804eb99e86ef79a0a8c96929a87f61d36bbd8a24bcb810b557397';
+
 // Auth Login
-app.post('/api/v1/auth/token', (req, res) => {
+app.post('/api/v1/auth/token', async (req, res, next) => {
+  try {
   const realIpHeader = req.headers['x-real-ip'];
   const clientIp = (typeof realIpHeader === 'string' && realIpHeader.trim())
     ? realIpHeader.trim()
     : (req.socket.remoteAddress || 'unknown');
-  const email = (req.body.username || req.body.email || '').toString().trim().toLowerCase();
-  const password = (req.body.password || '').toString();
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawEmail = typeof body.username === 'string' ? body.username : body.email;
+  const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (!email || email.length > 254 || !password || password.length > 128) {
+    return res.status(401).json({ detail: 'Неверный адрес электронной почты или пароль' });
+  }
 
   const rateLimitKey = `ecc:auth:login:${clientIp}`;
   const retryAfter = checkLoginRateLimit(rateLimitKey);
@@ -899,7 +910,8 @@ app.post('/api/v1/auth/token', (req, res) => {
   }
 
   const user = db.users.find(u => u.email.toLowerCase() === email);
-  if (!user || !user.is_active || !verifyPassword(password, user.password_hash)) {
+  const passwordMatches = await verifyPassword(password, user?.password_hash ?? DUMMY_PASSWORD_HASH);
+  if (!user || !user.is_active || !passwordMatches) {
     res.setHeader('WWW-Authenticate', 'Bearer');
     return res.status(401).json({ detail: 'Неверный адрес электронной почты или пароль' });
   }
@@ -917,6 +929,9 @@ app.post('/api/v1/auth/token', (req, res) => {
     token_type: 'bearer',
     expires_in: ACCESS_TOKEN_SECONDS
   });
+  } catch (error) {
+    next(error);
+  }
 });
 
 // Current User Me
@@ -938,23 +953,27 @@ app.get('/api/v1/auth/me', authenticate, (req, res) => {
 });
 
 // Change Password
-app.post('/api/v1/auth/change-password', authenticate, (req, res) => {
+app.post('/api/v1/auth/change-password', authenticate, async (req, res, next) => {
+  try {
   const user = (req as any).user as User;
   const { current_password, new_password } = req.body || {};
 
-  if (typeof current_password !== 'string' || !verifyPassword(current_password, user.password_hash)) {
+  if (typeof current_password !== 'string' || !(await verifyPassword(current_password, user.password_hash))) {
     return res.status(400).json({ detail: 'Неверный текущий пароль' });
   }
   if (typeof new_password !== 'string' || new_password.length < 12 || new_password.length > 128) {
     return res.status(422).json({ detail: 'Новый пароль должен содержать от 12 до 128 символов' });
   }
 
-  user.password_hash = hashPassword(new_password);
+  user.password_hash = await hashPassword(new_password);
   user.token_version += 1;
   saveDb();
 
   logAudit(user.organization_id, user.id, 'auth.change_password', 'user', user.id);
   res.json({ status: 'password_updated' });
+  } catch (error) {
+    next(error);
+  }
 });
 
 // Users Management
@@ -993,7 +1012,8 @@ app.get('/api/v1/users', authenticate, (req, res) => {
   res.json(users);
 });
 
-app.post('/api/v1/users', authenticate, (req, res) => {
+app.post('/api/v1/users', authenticate, async (req, res, next) => {
+  try {
   const user = (req as any).user as User;
   if (user.role !== 'admin') {
     return res.status(403).json({ detail: 'Только администратор может создавать пользователей' });
@@ -1024,13 +1044,25 @@ app.post('/api/v1/users', authenticate, (req, res) => {
     });
   }
 
+  const passwordHash = await hashPassword(password);
+  if (db.users.some(u => u.email.toLowerCase() === cleanEmail)) {
+    return res.status(409).json({ detail: 'Пользователь с таким email уже существует' });
+  }
+  const latestEntitlements = getOrgEntitlements(user.organization_id);
+  if (latestEntitlements.limits.max_users !== null && latestEntitlements.usage.users >= latestEntitlements.limits.max_users) {
+    return res.status(403).json({
+      code: 'edition_quota_exceeded',
+      detail: `Достигнут лимит пользователей для ${latestEntitlements.edition_label} (${latestEntitlements.limits.max_users}). Активируйте коммерческую лицензию для расширения квоты.`
+    });
+  }
+
   db.counters.user += 1;
   const newUser: User = {
     id: db.counters.user,
     organization_id: user.organization_id,
     email: cleanEmail,
     full_name: cleanName,
-    password_hash: hashPassword(password),
+    password_hash: passwordHash,
     role,
     is_active: true,
     token_version: 1,
@@ -1055,6 +1087,9 @@ app.post('/api/v1/users', authenticate, (req, res) => {
     created_at: newUser.created_at,
     version: newUser.version
   });
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.patch('/api/v1/users/:id', authenticate, (req, res) => {
