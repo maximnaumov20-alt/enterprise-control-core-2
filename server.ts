@@ -2320,23 +2320,24 @@ function validateAndVerifyBackupPayload(data: any) {
   }
 
   const computedDigest = computeBackupDigest(data);
-  let checksumStatus: 'verified' | 'not_present' = 'not_present';
-  if (data.integrity !== undefined) {
-    if (
-      !data.integrity ||
-      typeof data.integrity !== 'object' ||
-      data.integrity.algorithm !== 'sha256' ||
-      typeof data.integrity.digest !== 'string'
-    ) {
-      throw new Error('Некорректный блок integrity в файле резервной копии');
-    }
-    const providedBuf = Buffer.from(data.integrity.digest.toLowerCase(), 'utf-8');
-    const expectedBuf = Buffer.from(computedDigest.toLowerCase(), 'utf-8');
-    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
-      throw new Error('Нарушена контрольная сумма резервной копии (SHA-256 mismatch): файл повреждён или изменён');
-    }
-    checksumStatus = 'verified';
+  if (data.integrity === undefined) {
+    throw new Error('В файле резервной копии отсутствует обязательная контрольная сумма SHA-256');
   }
+  if (
+    !data.integrity ||
+    typeof data.integrity !== 'object' ||
+    data.integrity.algorithm !== 'sha256' ||
+    typeof data.integrity.digest !== 'string' ||
+    !/^[a-f0-9]{64}$/i.test(data.integrity.digest)
+  ) {
+    throw new Error('Некорректный блок integrity в файле резервной копии');
+  }
+  const providedBuf = Buffer.from(data.integrity.digest.toLowerCase(), 'utf-8');
+  const expectedBuf = Buffer.from(computedDigest.toLowerCase(), 'utf-8');
+  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    throw new Error('Нарушена контрольная сумма резервной копии (SHA-256 mismatch): файл повреждён или изменён');
+  }
+  const checksumStatus: 'verified' = 'verified';
 
   return {
     schema_version: String(data.schema_version || '1.0'),
@@ -2580,16 +2581,22 @@ app.post('/api/v1/system/backup/snapshots', authenticate, (req, res) => {
   if (user.role !== 'admin') {
     return res.status(403).json({ detail: 'Только администратор может создавать снимки резервных копий' });
   }
-  if (!fs.existsSync(BACKUPS_DIR)) {
-    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
-  }
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true, mode: 0o700 });
+  // Backups contain employee, asset and audit data; keep the directory private.
+  fs.chmodSync(BACKUPS_DIR, 0o700);
   const { digest, backupData } = buildOrgBackupPayload(user.organization_id);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const filename = `ecc-snapshot-org${user.organization_id}-${stamp}.json`;
   const filePath = path.resolve(BACKUPS_DIR, filename);
   const content = JSON.stringify(backupData, null, 2);
-  fs.writeFileSync(filePath, content, 'utf-8');
-  fs.writeFileSync(`${filePath}.sha256`, `${digest}  ${filename}\n`, 'utf-8');
+  try {
+    writeDatabaseAtomically(filePath, content);
+    writeDatabaseAtomically(`${filePath}.sha256`, `${digest}  ${filename}\\n`);
+  } catch (error) {
+    try { fs.unlinkSync(filePath); } catch { /* Preserve the original backup error. */ }
+    try { fs.unlinkSync(`${filePath}.sha256`); } catch { /* Preserve the original backup error. */ }
+    throw error;
+  }
 
   // Enforce retention limit per organization
   const allOrgFiles = fs
