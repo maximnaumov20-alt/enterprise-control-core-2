@@ -3286,11 +3286,11 @@ app.get('/api/v1/enterprise/support-bundle', authenticate, (req, res) => {
       { id: 'recovery_drill', label: 'Учения DR', status: lastDrill && lastDrill.assessment === 'within_targets' ? 'pass' : 'warn', detail: lastDrill ? lastDrill.assessment : 'none' }
     ],
     requestsSummary: {
-      total: telemetryCounters.totalRequests,
-      api: telemetryCounters.apiRequests,
-      error_4xx: telemetryCounters.error4xx,
-      error_5xx: telemetryCounters.error5xx,
-      rate_limit_blocks: telemetryCounters.rateLimitBlocks,
+      total: getOrganizationTelemetry(user.organization_id).totalRequests,
+      api: getOrganizationTelemetry(user.organization_id).apiRequests,
+      error_4xx: getOrganizationTelemetry(user.organization_id).error4xx,
+      error_5xx: getOrganizationTelemetry(user.organization_id).error5xx,
+      rate_limit_blocks: getOrganizationTelemetry(user.organization_id).rateLimitBlocks,
       avg_duration_ms: avgDurationMs,
       p95_duration_ms: p95DurationMs
     },
