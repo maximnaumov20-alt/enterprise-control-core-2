@@ -21,6 +21,7 @@ assert.equal(limiter.size, 2);
 
 // Expired entries are reclaimed on the bounded periodic sweep.
 currentTime += 10_000;
+assert.equal(limiter.check('client-c'), 10); // sweep runs on the next scheduled check
 assert.equal(limiter.check('client-c'), null);
 assert.equal(limiter.size, 1);
 assert.equal(limiter.check('client-c'), 10);
