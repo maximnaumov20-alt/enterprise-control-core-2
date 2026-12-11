@@ -9,7 +9,8 @@
 3. Put a maintained reverse proxy on the same host and terminate TLS there.
 4. Keep ECC_DATA_DIR on a persistent filesystem with restrictive ownership and permissions.
 5. Supply secrets through a secret manager or protected service environment, never source control.
-6. Restrict host firewall access to the TLS proxy and administrative access only.\n7. Adapt the systemd and Nginx examples to the host paths, user, domain and certificate locations; validate with systemd-analyze verify and nginx -t before enabling them.
+6. Restrict host firewall access to the TLS proxy and administrative access only.
+7. Adapt the systemd and Nginx examples to the host paths, user, domain and certificate locations; validate with systemd-analyze verify and nginx -t before enabling them.
 
 This is a deployment example, not a production-certified topology or one-command installer. Example templates are provided in deploy/systemd/ecc.service.example and deploy/nginx/ecc.conf.example. No container image or cloud infrastructure is shipped.
 
@@ -19,7 +20,8 @@ This is a deployment example, not a production-certified topology or one-command
 - If the reverse proxy is on another host, explicitly set ECC_HOST to a private interface address and firewall the listener to that proxy's source address.
 - By default the application ignores X-Real-IP and X-Forwarded-For. For a directly connected local Nginx proxy, set ECC_TRUSTED_PROXY_IPS=127.0.0.1 only when Nginx overwrites X-Real-IP with $remote_addr. For a remote proxy, allowlist only its exact source IP and firewall the app listener to that proxy. CIDR ranges and X-Forwarded-For parsing are not supported. The limiter remains process-local.
 - Do not use wildcard CORS. Set CORS_ORIGINS to the exact browser origin(s), including scheme and port where applicable.
-- The Nginx example includes a per-client login request limit using $binary_remote_addr. It assumes Nginx is directly reached by clients. If another load balancer is in front, do not copy this trust model; configure and validate Nginx real_ip handling for exact upstream proxies first.\n- Configure TLS, secure protocol versions, request size/time limits, access logging and HTTP-to-HTTPS redirects at the reverse proxy.
+- The Nginx example includes a per-client login request limit using $binary_remote_addr. It assumes Nginx is directly reached by clients. If another load balancer is in front, do not copy this trust model; configure and validate Nginx real_ip handling for exact upstream proxies first.
+- Configure TLS, secure protocol versions, request size/time limits, access logging and HTTP-to-HTTPS redirects at the reverse proxy.
 
 ## Secrets
 
