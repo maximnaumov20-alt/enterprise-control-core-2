@@ -32,7 +32,8 @@
 - [x] Bootstrap admin и удаление tracked runtime/demo database
 - [x] Tenant-isolation integration tests
 - [ ] Распределённый rate limiter/shared store
-- [ ] Полный зашифрованный off-host backup/restore всего ECC_DATA_DIR
+- [x] Ручные age-encrypted full-instance backup/restore scripts для Linux/systemd
+- [ ] Автоматическое расписание, управляемое off-host хранилище и сертификация полного restore
 - [ ] Проверенный deployment package и service supervision для целевых ОС
 - [ ] Независимый security review и penetration test
 - [ ] MFA, account recovery и refresh-token rotation
