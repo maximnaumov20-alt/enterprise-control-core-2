@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, fix/password-and-database-fail-closed]
   pull_request:
-    branches: [main]
+    branches: [main, fix/password-and-database-fail-closed]
 
 permissions:
   contents: read
