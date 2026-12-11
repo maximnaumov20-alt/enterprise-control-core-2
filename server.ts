@@ -2471,6 +2471,30 @@ app.post('/api/v1/system/restore', authenticate, upload.single('file'), (req, re
   }
 
   const orgId = user.organization_id;
+  const restoredDepartmentIds = new Set((data.departments || []).map((item: any) => item.id));
+  const restoredAssetIds = new Set((data.assets || []).map((item: any) => item.id));
+  const tenantUserIds = new Set(db.users.filter(existing => existing.organization_id === orgId).map(existing => existing.id));
+  const isTenantUserReference = (value: unknown) =>
+    value === null || (Number.isSafeInteger(value) && tenantUserIds.has(value as number));
+
+  const hasInvalidTenantReference =
+    (data.employees || []).some((employee: any) =>
+      employee.department_id !== null && !restoredDepartmentIds.has(employee.department_id)) ||
+    (data.maintenance_requests || []).some((request: any) =>
+      !restoredAssetIds.has(request.asset_id) ||
+      !isTenantUserReference(request.requested_by_user_id) ||
+      !isTenantUserReference(request.assigned_to_user_id)) ||
+    (data.audit_events || []).some((event: any) =>
+      !isTenantUserReference(event.actor_user_id)) ||
+    (data.recovery_drills || []).some((drill: any) =>
+      !isTenantUserReference(drill.created_by_user_id));
+
+  if (hasInvalidTenantReference) {
+    return res.status(422).json({
+      detail: 'Резервная копия содержит ссылки на записи вне текущей организации или на отсутствующие записи'
+    });
+  }
+
   if (Array.isArray(data.departments)) {
     db.departments = db.departments.filter(d => d.organization_id !== orgId).concat(data.departments.map((d: any) => ({ ...d, organization_id: orgId })));
     db.counters.department = Math.max(db.counters.department, ...db.departments.map(d => d.id), 0);

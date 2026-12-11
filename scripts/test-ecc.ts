@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -445,6 +446,66 @@ async function assertTenantIsolation(tsxBin: string) {
     assert.equal(backup.organization.id, 1);
     assert.deepEqual(backup.assets.map((asset: any) => asset.id), [101]);
     assert.equal(JSON.stringify(backup).includes('Tenant Two'), false);
+
+    // Restore must round-trip only the authenticated tenant's business data.
+    const changedAsset = await fetch(`${baseUrl}/api/v1/assets/101`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expected_version: 1, name: 'Temporarily changed asset' })
+    });
+    assert.equal(changedAsset.status, 200);
+    const restoreResponse = await fetch(`${baseUrl}/api/v1/system/restore`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(backup)
+    });
+    assert.equal(restoreResponse.status, 200, 'A verified tenant backup must restore successfully.');
+    const restoredAsset = await tenantGet('/api/v1/assets/101', tokenOne);
+    assert.equal(restoredAsset.status, 200);
+    assert.equal(restoredAsset.json.name, 'Tenant One Asset');
+    const tenantTwoAfterRestore = await tenantGet('/api/v1/assets/202', tokenTwo);
+    assert.equal(tenantTwoAfterRestore.status, 200);
+    assert.equal(tenantTwoAfterRestore.json.name, 'Tenant Two Asset',
+      'Restoring tenant one must not modify tenant two records.');
+
+    // A checksum mismatch must be rejected before any collection is mutated.
+    const tamperedBackup = structuredClone(backup);
+    tamperedBackup.assets[0].name = 'Tampered asset';
+    const rejectedRestore = await fetch(`${baseUrl}/api/v1/system/restore`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(tamperedBackup)
+    });
+    assert.equal(rejectedRestore.status, 422);
+    const assetAfterRejectedRestore = await tenantGet('/api/v1/assets/101', tokenOne);
+    assert.equal(assetAfterRejectedRestore.json.name, 'Tenant One Asset',
+      'A checksum-invalid backup must not change persisted business data.');
+
+    // Even a correctly re-signed tenant backup must not reference another tenant's rows.
+    const crossTenantReferenceBackup = structuredClone(backup);
+    crossTenantReferenceBackup.employees[0].department_id = 2;
+    const canonicalBackup = {
+      schema_version: crossTenantReferenceBackup.schema_version ?? '1.0',
+      exported_at: crossTenantReferenceBackup.exported_at ?? null,
+      organization: crossTenantReferenceBackup.organization ?? null,
+      departments: crossTenantReferenceBackup.departments ?? [],
+      employees: crossTenantReferenceBackup.employees ?? [],
+      assets: crossTenantReferenceBackup.assets ?? [],
+      software_licenses: crossTenantReferenceBackup.software_licenses ?? [],
+      maintenance_requests: crossTenantReferenceBackup.maintenance_requests ?? [],
+      audit_events: crossTenantReferenceBackup.audit_events ?? [],
+      recovery_drills: crossTenantReferenceBackup.recovery_drills ?? []
+    };
+    crossTenantReferenceBackup.integrity.digest = crypto.createHash('sha256')
+      .update(JSON.stringify(canonicalBackup)).digest('hex');
+    const crossTenantReferenceRestore = await fetch(`${baseUrl}/api/v1/system/restore`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(crossTenantReferenceBackup)
+    });
+    assert.equal(crossTenantReferenceRestore.status, 422,
+      'A valid checksum must not allow restored records to reference another tenant\'s department.');
+    assert.equal((await tenantGet('/api/v1/assets/101', tokenOne)).json.name, 'Tenant One Asset');
   } finally {
     if (proc.pid && proc.exitCode === null) proc.kill('SIGTERM');
     await sleep(200);
