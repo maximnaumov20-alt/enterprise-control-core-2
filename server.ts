@@ -80,7 +80,6 @@ const telemetryCountersByOrganization = new Map<number, {
   apiRequests: number;
   error4xx: number;
   error5xx: number;
-  rateLimitBlocks: number;
 }>();
 const structuredLogsByOrganization = new Map<number, StructuredLogEntry[]>();
 let logSequence = 0;
@@ -108,14 +107,13 @@ app.use((req, res, next) => {
       if (organizationId !== null) {
         let counters = telemetryCountersByOrganization.get(organizationId);
         if (!counters) {
-          counters = { totalRequests: 0, apiRequests: 0, error4xx: 0, error5xx: 0, rateLimitBlocks: 0 };
+          counters = { totalRequests: 0, apiRequests: 0, error4xx: 0, error5xx: 0 };
           telemetryCountersByOrganization.set(organizationId, counters);
         }
         counters.totalRequests += 1;
         if (req.path.startsWith('/api/')) counters.apiRequests += 1;
         if (res.statusCode >= 400 && res.statusCode < 500) counters.error4xx += 1;
         if (res.statusCode >= 500) counters.error5xx += 1;
-        if (res.statusCode === 429) counters.rateLimitBlocks += 1;
 
         logSequence += 1;
         const entry: StructuredLogEntry = {
@@ -151,8 +149,7 @@ function getOrganizationTelemetry(organizationId: number) {
     totalRequests: 0,
     apiRequests: 0,
     error4xx: 0,
-    error5xx: 0,
-    rateLimitBlocks: 0
+    error5xx: 0
   };
 }
 
@@ -2934,9 +2931,6 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
   if (organizationTelemetry.error5xx > 0) {
     alerts.push({ level: 'critical', code: 'http_5xx', message: `Зафиксированы серверные ошибки 5xx: ${organizationTelemetry.error5xx}` });
   }
-  if (organizationTelemetry.rateLimitBlocks > 0) {
-    alerts.push({ level: 'warning', code: 'auth_rate_limit', message: `Срабатываний защиты от перебора паролей (429): ${organizationTelemetry.rateLimitBlocks}` });
-  }
   if (!lastBackup) {
     alerts.push({ level: 'warning', code: 'no_backup', message: 'Резервная копия организации ещё не создавалась через API.' });
   }
@@ -3028,7 +3022,6 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
       api: organizationTelemetry.apiRequests,
       error_4xx: organizationTelemetry.error4xx,
       error_5xx: organizationTelemetry.error5xx,
-      rate_limit_blocks: organizationTelemetry.rateLimitBlocks,
       avg_duration_ms: avgDurationMs,
       p95_duration_ms: p95DurationMs
     },
@@ -3290,7 +3283,6 @@ app.get('/api/v1/enterprise/support-bundle', authenticate, (req, res) => {
       api: getOrganizationTelemetry(user.organization_id).apiRequests,
       error_4xx: getOrganizationTelemetry(user.organization_id).error4xx,
       error_5xx: getOrganizationTelemetry(user.organization_id).error5xx,
-      rate_limit_blocks: getOrganizationTelemetry(user.organization_id).rateLimitBlocks,
       avg_duration_ms: avgDurationMs,
       p95_duration_ms: p95DurationMs
     },
