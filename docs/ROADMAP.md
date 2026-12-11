@@ -28,13 +28,16 @@
 - [x] Restore validation и тест round-trip восстановления
 - [x] Recovery drill reports с RTO/RPO измерениями
 - [x] Базовые structured logs, telemetry и HTTP security headers
-- [x] Login throttling для одного процесса по TCP peer address
+- [x] Login throttling для одного процесса: TCP peer по умолчанию, точный trusted-proxy IP allowlist и Nginx per-client limit example
 - [x] Bootstrap admin и удаление tracked runtime/demo database
 - [x] Tenant-isolation integration tests
-- [ ] Распределённый rate limiter/shared store
+- [x] CodeQL security-extended static analysis workflow (push, PR и weekly schedule)
+- [x] Shell syntax validation backup/restore scripts in CI
+- [ ] Переход с JSON на транзакционную СУБД; только после этого — multi-worker/replica support и shared distributed rate limiter
 - [x] Ручные age-encrypted full-instance backup/restore scripts для Linux/systemd
 - [ ] Автоматическое расписание, управляемое off-host хранилище и сертификация полного restore
-- [ ] Проверенный deployment package и service supervision для целевых ОС
+- [x] Примеры hardened systemd unit и Nginx TLS reverse proxy для Linux single-host setup
+- [ ] Полностью автоматизированный installer и проверка deployment на целевых ОС
 - [ ] Независимый security review и penetration test
 - [ ] MFA, account recovery и refresh-token rotation
 - [ ] Tamper-evident audit storage
