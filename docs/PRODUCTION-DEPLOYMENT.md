@@ -21,7 +21,7 @@ This is a deployment example, not a production-certified topology or one-command
 - By default the application ignores X-Real-IP and X-Forwarded-For. For a directly connected local Nginx proxy, set ECC_TRUSTED_PROXY_IPS=127.0.0.1 only when Nginx overwrites X-Real-IP with $remote_addr. For a remote proxy, allowlist only its exact source IP and firewall the app listener to that proxy. CIDR ranges and X-Forwarded-For parsing are not supported. The limiter remains process-local.
 - Do not use wildcard CORS. Set CORS_ORIGINS to the exact browser origin(s), including scheme and port where applicable.
 - The Nginx example includes a per-client login request limit using $binary_remote_addr. It assumes Nginx is directly reached by clients. If another load balancer is in front, do not copy this trust model; configure and validate Nginx real_ip handling for exact upstream proxies first.
-- Configure TLS, secure protocol versions, request size/time limits, access logging and HTTP-to-HTTPS redirects at the reverse proxy.
+- Configure TLS, secure protocol versions, request size/time limits, access logging and HTTP-to-HTTPS redirects at the reverse proxy. The supplied Nginx example uses internal certificate paths so it can be adapted for an offline LAN; replace them only if your certificate deployment requires different locations.
 
 ## Secrets
 
