@@ -115,6 +115,11 @@ async function assertSigningKeysFailClosed(tsxBin: string) {
     });
     assert.notEqual(exitCode, 0, 'Server must refuse to start without ECC_SECRET_KEY.');
     assert.match(missingTokenStderr, /ECC_SECRET_KEY must be configured/i);
+    assert.equal(
+      fs.existsSync(path.join(missingTokenKeyDir, 'ecc_store.json')),
+      false,
+      'Server must validate ECC_SECRET_KEY before creating or migrating a database.'
+    );
   } finally {
     if (missingTokenKeyProc.pid && missingTokenKeyProc.exitCode === null) missingTokenKeyProc.kill('SIGKILL');
     fs.rmSync(missingTokenKeyDir, { recursive: true, force: true });
