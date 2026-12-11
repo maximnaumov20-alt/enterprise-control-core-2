@@ -71,18 +71,19 @@ interface StructuredLogEntry {
   status: number;
   duration_ms: number;
   user_id: number | null;
+  organization_id: number;
 }
 
 const serverStartedAt = new Date().toISOString();
-const telemetryCounters = {
-  totalRequests: 0,
-  apiRequests: 0,
-  error4xx: 0,
-  error5xx: 0,
-  rateLimitBlocks: 0,
-  logSeq: 0
-};
-const structuredLogs: StructuredLogEntry[] = [];
+const telemetryCountersByOrganization = new Map<number, {
+  totalRequests: number;
+  apiRequests: number;
+  error4xx: number;
+  error5xx: number;
+  rateLimitBlocks: number;
+}>();
+const structuredLogsByOrganization = new Map<number, StructuredLogEntry[]>();
+let logSequence = 0;
 const STRUCTURED_LOGS_STDOUT = process.env.ECC_STRUCTURED_LOGS === 'true';
 
 app.use((req, res, next) => {
@@ -96,39 +97,68 @@ app.use((req, res, next) => {
   }
 
   const start = performance.now();
-  telemetryCounters.totalRequests += 1;
-  if (req.path.startsWith('/api/')) {
-    telemetryCounters.apiRequests += 1;
-  }
 
   res.on('finish', () => {
-    if (res.statusCode >= 400 && res.statusCode < 500) telemetryCounters.error4xx += 1;
-    if (res.statusCode >= 500) telemetryCounters.error5xx += 1;
-    if (res.statusCode === 429) telemetryCounters.rateLimitBlocks += 1;
-
     if (req.path.startsWith('/api/') || req.path === '/health') {
-      telemetryCounters.logSeq += 1;
-      const entry: StructuredLogEntry = {
-        id: telemetryCounters.logSeq,
-        timestamp: new Date().toISOString(),
-        method: req.method,
-        path: req.path,
-        status: res.statusCode,
-        duration_ms: Math.round((performance.now() - start) * 100) / 100,
-        user_id: (req as any).user?.id ?? null
-      };
-      structuredLogs.unshift(entry);
-      if (structuredLogs.length > 150) {
-        structuredLogs.length = 150;
-      }
-      if (STRUCTURED_LOGS_STDOUT) {
-        console.log(JSON.stringify({ event: 'http_request', ...entry }));
+      const authenticatedUser = (req as any).user;
+      const organizationId = Number.isSafeInteger(authenticatedUser?.organization_id)
+        ? authenticatedUser.organization_id as number
+        : null;
+
+      if (organizationId !== null) {
+        let counters = telemetryCountersByOrganization.get(organizationId);
+        if (!counters) {
+          counters = { totalRequests: 0, apiRequests: 0, error4xx: 0, error5xx: 0, rateLimitBlocks: 0 };
+          telemetryCountersByOrganization.set(organizationId, counters);
+        }
+        counters.totalRequests += 1;
+        if (req.path.startsWith('/api/')) counters.apiRequests += 1;
+        if (res.statusCode >= 400 && res.statusCode < 500) counters.error4xx += 1;
+        if (res.statusCode >= 500) counters.error5xx += 1;
+        if (res.statusCode === 429) counters.rateLimitBlocks += 1;
+
+        logSequence += 1;
+        const entry: StructuredLogEntry = {
+          id: logSequence,
+          timestamp: new Date().toISOString(),
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          duration_ms: Math.round((performance.now() - start) * 100) / 100,
+          user_id: authenticatedUser.id,
+          organization_id: organizationId
+        };
+        let organizationLogs = structuredLogsByOrganization.get(organizationId);
+        if (!organizationLogs) {
+          organizationLogs = [];
+          structuredLogsByOrganization.set(organizationId, organizationLogs);
+        }
+        organizationLogs.unshift(entry);
+        if (organizationLogs.length > 150) organizationLogs.length = 150;
+
+        if (STRUCTURED_LOGS_STDOUT) {
+          console.log(JSON.stringify({ event: 'http_request', ...entry }));
+        }
       }
     }
   });
 
   next();
 });
+
+function getOrganizationTelemetry(organizationId: number) {
+  return telemetryCountersByOrganization.get(organizationId) || {
+    totalRequests: 0,
+    apiRequests: 0,
+    error4xx: 0,
+    error5xx: 0,
+    rateLimitBlocks: 0
+  };
+}
+
+function getOrganizationLogs(organizationId: number): StructuredLogEntry[] {
+  return structuredLogsByOrganization.get(organizationId) || [];
+}
 
 // --- TYPES ---
 export type AssetStatus = 'active' | 'in_repair' | 'retired';
@@ -2890,7 +2920,9 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
   const lastRestore = orgAuditEvents.find(e => e.action === 'system.restore');
   const lastDrill = orgDrills[0] || null;
 
-  const durations = structuredLogs.map(l => l.duration_ms).sort((a, b) => a - b);
+  const organizationLogs = getOrganizationLogs(user.organization_id);
+  const organizationTelemetry = getOrganizationTelemetry(user.organization_id);
+  const durations = organizationLogs.map(l => l.duration_ms).sort((a, b) => a - b);
   const avgDurationMs = durations.length > 0
     ? Math.round((durations.reduce((sum, d) => sum + d, 0) / durations.length) * 100) / 100
     : 0;
@@ -2899,11 +2931,11 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
     : 0;
 
   const alerts: { level: 'warning' | 'critical' | 'info'; code: string; message: string }[] = [];
-  if (telemetryCounters.error5xx > 0) {
-    alerts.push({ level: 'critical', code: 'http_5xx', message: `Зафиксированы серверные ошибки 5xx: ${telemetryCounters.error5xx}` });
+  if (organizationTelemetry.error5xx > 0) {
+    alerts.push({ level: 'critical', code: 'http_5xx', message: `Зафиксированы серверные ошибки 5xx: ${organizationTelemetry.error5xx}` });
   }
-  if (telemetryCounters.rateLimitBlocks > 0) {
-    alerts.push({ level: 'warning', code: 'auth_rate_limit', message: `Срабатываний защиты от перебора паролей (429): ${telemetryCounters.rateLimitBlocks}` });
+  if (organizationTelemetry.rateLimitBlocks > 0) {
+    alerts.push({ level: 'warning', code: 'auth_rate_limit', message: `Срабатываний защиты от перебора паролей (429): ${organizationTelemetry.rateLimitBlocks}` });
   }
   if (!lastBackup) {
     alerts.push({ level: 'warning', code: 'no_backup', message: 'Резервная копия организации ещё не создавалась через API.' });
@@ -2992,11 +3024,11 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
       local_snapshots_count: snapshots.length
     },
     requests: {
-      total: telemetryCounters.totalRequests,
-      api: telemetryCounters.apiRequests,
-      error_4xx: telemetryCounters.error4xx,
-      error_5xx: telemetryCounters.error5xx,
-      rate_limit_blocks: telemetryCounters.rateLimitBlocks,
+      total: organizationTelemetry.totalRequests,
+      api: organizationTelemetry.apiRequests,
+      error_4xx: organizationTelemetry.error4xx,
+      error_5xx: organizationTelemetry.error5xx,
+      rate_limit_blocks: organizationTelemetry.rateLimitBlocks,
       avg_duration_ms: avgDurationMs,
       p95_duration_ms: p95DurationMs
     },
@@ -3011,7 +3043,7 @@ app.get('/api/v1/system/telemetry', authenticate, (req, res) => {
       { id: 'csv_formula', label: 'Экранирование формул при экспорте CSV (=, +, -, @, пробел+формула)', status: 'active' },
       { id: 'tenant_isolation', label: 'Изоляция данных на уровне organization_id и RBAC', status: 'active' }
     ],
-    recent_logs: structuredLogs.slice(0, 80)
+    recent_logs: organizationLogs.slice(0, 80)
   });
 });
 
@@ -3233,7 +3265,8 @@ app.get('/api/v1/enterprise/support-bundle', authenticate, (req, res) => {
   const snapshots = listOrgBackupSnapshots(user.organization_id);
   const corruptedSnapshots = snapshots.filter(s => s.integrity_status === 'corrupted').length;
 
-  const durations = structuredLogs.map(l => l.duration_ms).sort((a, b) => a - b);
+  const organizationLogs = getOrganizationLogs(user.organization_id);
+  const durations = organizationLogs.map(l => l.duration_ms).sort((a, b) => a - b);
   const avgDurationMs = durations.length > 0
     ? Math.round((durations.reduce((sum, d) => sum + d, 0) / durations.length) * 100) / 100
     : 0;
@@ -3261,7 +3294,7 @@ app.get('/api/v1/enterprise/support-bundle', authenticate, (req, res) => {
       avg_duration_ms: avgDurationMs,
       p95_duration_ms: p95DurationMs
     },
-    recentHttpErrors: structuredLogs
+    recentHttpErrors: organizationLogs
       .filter(l => l.status >= 400 && l.status !== 401)
       .map(({ id, timestamp, method, path: reqPath, status, duration_ms }) => ({
         id,
