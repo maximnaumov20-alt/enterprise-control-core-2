@@ -879,10 +879,6 @@ function authenticate(req: express.Request, res: express.Response, next: express
 // --- API ENDPOINTS ---
 
 // Login rate limiter uses the TCP peer address. Do not trust caller-supplied proxy headers here.
-interface RateLimitBucket {
-  attempts: number;
-  resetAt: number;
-}
 const loginRateLimiter = createLoginRateLimiter({
   maxAttempts: AUTH_RATE_LIMIT_MAX,
   windowSeconds: AUTH_RATE_LIMIT_WINDOW_SECONDS,
