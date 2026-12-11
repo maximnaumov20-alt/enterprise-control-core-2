@@ -58,7 +58,8 @@
 - JSON-файл не является подходящей базой данных для горизонтального масштабирования или конкурентной многопроцессной записи.
 - Login rate limiter работает только в одном процессе.
 - API-backup содержит бизнес-данные одной организации, а не полную копию экземпляра.
-- Полный DR требует отдельного согласованного off-host backup всего ECC_DATA_DIR, защищённого хранения секретов и проверенного restore-процесса.
+- Для ручного Linux/systemd full-instance backup/restore добавлены scripts/backup-full-instance.sh и scripts/restore-full-instance.sh; автоматического расписания и сертифицированного восстановления пока нет.
+- Полный DR также требует независимого off-host хранилища, защищённого хранения секретов и измеренных restore drills.
 - Нет независимого penetration test, MFA, восстановления пароля, tamper-evident audit storage или production certification.
 
 См. docs/SECURITY.md, docs/PRODUCTION-DEPLOYMENT.md и docs/ROADMAP.md.
