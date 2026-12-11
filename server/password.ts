@@ -1,20 +1,37 @@
 import crypto from 'node:crypto';
 
-export function hashPassword(password: string): string {
+const PASSWORD_DERIVED_KEY_BYTES = 64;
+const MIN_PASSWORD_LENGTH = 12;
+const MAX_PASSWORD_LENGTH = 128;
+
+function deriveKey(password: string, salt: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, PASSWORD_DERIVED_KEY_BYTES, (error, derivedKey) => {
+      if (error) return reject(error);
+      resolve(derivedKey);
+    });
+  });
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+    throw new Error('Password must contain between 12 and 128 characters.');
+  }
   const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  const hash = (await deriveKey(password, salt)).toString('hex');
   return `scrypt:${salt}:${hash}`;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  if (!stored || !stored.startsWith('scrypt:')) return false;
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  if (typeof password !== 'string' || password.length > MAX_PASSWORD_LENGTH || typeof stored !== 'string' || !stored.startsWith('scrypt:')) return false;
   const parts = stored.split(':');
   if (parts.length !== 3) return false;
   const [, salt, hash] = parts;
   if (!/^[a-f0-9]{32}$/i.test(salt) || !/^[a-f0-9]{128}$/i.test(hash)) return false;
-  const testHash = crypto.scryptSync(password, salt, 64).toString('hex');
   try {
-    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(testHash, 'hex'));
+    const expected = Buffer.from(hash, 'hex');
+    const actual = await deriveKey(password, salt);
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
   } catch {
     return false;
   }
