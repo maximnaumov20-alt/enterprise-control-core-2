@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
+set -Ee -o pipefail
 umask 077
 
 [ -n "$ECC_DATA_DIR" ] || { echo "Set ECC_DATA_DIR." >&2; exit 1; }
@@ -25,6 +25,7 @@ SOURCE="$(realpath "$ECC_DATA_DIR")"
 mkdir -p "$ECC_BACKUP_DIR"
 chmod 700 "$ECC_BACKUP_DIR"
 DEST="$(realpath "$ECC_BACKUP_DIR")"
+[ "$DEST" != "$SOURCE" ] || { echo "Backup destination must be outside ECC_DATA_DIR." >&2; exit 1; }
 case "$DEST/" in
   "$SOURCE/"*) echo "Backup destination must be outside ECC_DATA_DIR." >&2; exit 1 ;;
 esac
