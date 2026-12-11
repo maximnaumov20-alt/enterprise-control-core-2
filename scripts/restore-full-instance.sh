@@ -50,6 +50,11 @@ cleanup() {
 trap cleanup EXIT
 
 age -d -i "$AGE_IDENTITY_FILE" -o "$WORK/backup.tar.gz" "$BACKUP"
+ARCHIVE_LIST="$WORK/archive.list"
+if ! tar -tzf "$WORK/backup.tar.gz" > "$ARCHIVE_LIST"; then
+  echo "Backup archive listing failed; refusing restore." >&2
+  exit 1
+fi
 while IFS= read -r ENTRY; do
   case "/$ENTRY/" in
     *"/../"*) echo "Unsafe path in backup archive: $ENTRY" >&2; exit 1 ;;
@@ -57,7 +62,7 @@ while IFS= read -r ENTRY; do
   case "$ENTRY" in
     /*) echo "Absolute path in backup archive: $ENTRY" >&2; exit 1 ;;
   esac
-done < <(tar -tzf "$WORK/backup.tar.gz")
+done < "$ARCHIVE_LIST"
 
 # Bound decompression work before extracting an untrusted archive. Operators may
 # raise these limits deliberately for larger installations.
