@@ -7,7 +7,7 @@ umask 077
 [ -n "$AGE_IDENTITY_FILE" ] || { echo "Set AGE_IDENTITY_FILE." >&2; exit 1; }
 [ -n "$ECC_BACKUP_FILE" ] || { echo "Set ECC_BACKUP_FILE." >&2; exit 1; }
 
-for cmd in systemctl age tar sha256sum realpath mktemp date node; do
+for cmd in systemctl age tar sha256sum realpath mktemp date node find; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "Missing required command: $cmd" >&2; exit 1; }
 done
 
@@ -62,14 +62,13 @@ done < <(tar -tzf "$WORK/backup.tar.gz")
 tar --no-same-owner -xzf "$WORK/backup.tar.gz" -C "$STAGING"
 [ -f "$STAGING/ecc_store.json" ] || { echo "Archive does not contain ecc_store.json at its root." >&2; exit 1; }
 node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$STAGING/ecc_store.json"
-chmod 700 "$STAGING"
-chmod 600 "$STAGING/ecc_store.json"
-if [ -d "$STAGING/backups" ]; then chmod 700 "$STAGING/backups"; fi
+find "$STAGING" -type d -exec chmod 700 {} +
+find "$STAGING" -type f -exec chmod 600 {} +
 
 if [ -e "$TARGET" ]; then
   [ ! -e "$ROLLBACK" ] || { echo "Rollback path already exists: $ROLLBACK" >&2; exit 1; }
-  mv "$TARGET" "$ROLLBACK"
   MOVED_OLD=1
+  mv "$TARGET" "$ROLLBACK"
 fi
 mv "$STAGING" "$TARGET"
 MOVED_OLD=0
