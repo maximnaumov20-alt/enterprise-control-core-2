@@ -29,6 +29,7 @@
 - ECC_BOOTSTRAP_ADMIN_EMAIL, ECC_BOOTSTRAP_ADMIN_NAME, ECC_BOOTSTRAP_ADMIN_PASSWORD — требуются для пустой БД или одноразовой миграции старой БД. Пароль 12–128 символов.
 - ACCESS_TOKEN_MINUTES — 5–60, по умолчанию 20.
 - AUTH_RATE_LIMIT_MAX и AUTH_RATE_LIMIT_WINDOW_SECONDS — локальный in-memory лимит попыток входа.
+- ECC_TRUSTED_PROXY_IPS — необязательный список точных IP непосредственных proxy peers. Указывайте только если proxy гарантированно перезаписывает X-Real-IP; CIDR и X-Forwarded-For не поддерживаются.
 - CORS_ORIGINS — точные browser origins через запятую; wildcard запрещён.
 - ECC_BACKUP_RETENTION_COUNT — 1–100 локальных снимков на организацию.
 - ECC_STRUCTURED_LOGS — true включает JSON-логи в stdout.
