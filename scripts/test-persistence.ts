@@ -19,8 +19,7 @@ try {
   const originalRenameSync = fs.renameSync;
   let rollbackCalled = false;
   (fs as any).renameSync = () => {
-    const error = new Error('simulated rename failure') as NodeJS.ErrnoException;
-    error.code = 'EIO';
+    const error = Object.assign(new Error('simulated rename failure'), { code: 'EIO' });
     throw error;
   };
 
