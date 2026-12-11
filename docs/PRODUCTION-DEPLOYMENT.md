@@ -1,51 +1,65 @@
 # Production deployment checklist
 
-ECC is not production-ready. This document records the minimum deployment boundary expected for a future controlled pilot; completing these steps does not replace an independent security review.
+**ECC is not production-ready.** The repository currently ships a standalone Node.js/Express + Vite application. It does not contain a maintained Dockerfile, Compose stack, Nginx gateway, PostgreSQL service or Redis service. Older references to those components described an abandoned target architecture and must not be used as deployment instructions.
 
-## Network boundary
+## Supported deployment shape for a controlled internal test
 
-- The Compose frontend port binds to `127.0.0.1:5173` by default. Keep it loopback-only when a TLS reverse proxy runs on the same host.
-- Terminate HTTPS at a maintained reverse proxy or load balancer. Redirect HTTP to HTTPS and enable HSTS only after HTTPS is confirmed for the entire hostname.
-- Configure the proxy to forward requests to the loopback frontend port. Do not expose the API (8000), PostgreSQL (5432), or Redis (6379) to the public network.
-- If the reverse proxy is on another host, use a private network or VPN and firewall the frontend listener to that proxy's source addresses. Only then set `ECC_FRONTEND_BIND_ADDRESS` to an appropriate private interface address. Do not bind to all interfaces without matching firewall rules.
-- Set `CORS_ORIGINS` to the exact HTTPS origin(s) used by the browser. Do not use wildcard origins with authenticated requests.
-- The frontend Nginx gateway overwrites `X-Real-IP` before forwarding it to the API. By default it trusts no upstream proxy headers and uses the direct TCP peer address.
-- If another reverse proxy or load balancer connects directly to the frontend, set `ECC_TRUSTED_PROXY_CIDRS` to the exact source IP/CIDR ranges of those proxy hops. The gateway only trusts `X-Forwarded-For` from those configured networks; it recursively resolves the client address and then replaces the identity headers sent to the API.
-- Configure every trusted upstream proxy to sanitize/overwrite `X-Forwarded-For`, and restrict network access to the frontend listener so only the intended proxy can connect. Never trust `0.0.0.0/0`, `::/0`, arbitrary client networks, or ranges shared with untrusted workloads. If the proxy source range cannot be pinned down, leave the setting empty and accept that rate limiting will see the proxy address rather than individual clients.
+1. Run one ECC process on a maintained host with Node.js 22+ and Bun-installed dependencies.
+2. Keep the application listener on loopback by default (ECC_HOST=127.0.0.1).
+3. Put a maintained reverse proxy on the same host and terminate TLS there.
+4. Keep ECC_DATA_DIR on a persistent filesystem with restrictive ownership and permissions.
+5. Supply secrets through a secret manager or protected service environment, never source control.
+6. Restrict host firewall access to the TLS proxy and administrative access only.
 
-## Secrets and identity
+This is a deployment outline, not an installer or a production-certified topology. No systemd unit, container image or cloud infrastructure is shipped in this repository.
 
-- Generate unique random values for `POSTGRES_PASSWORD` and `ECC_SECRET_KEY`; the signing key must contain at least 32 bytes.
-- Use a unique administrator password and protect the `.env` file with restrictive filesystem permissions (for example, owner read/write only).
-- Prefer a secrets manager or protected deployment secret store over a long-lived plaintext environment file.
-- Never commit `.env`, credentials, database dumps, age private identities or cloud access keys.
-- Keep the age backup private identity outside the application host where practical; store and test recovery access separately.
+## Network and proxy
 
-## Operations
+- The application defaults to 127.0.0.1:3000; it must not be exposed directly to the public internet.
+- If the reverse proxy is on another host, explicitly set ECC_HOST to a private interface address and firewall the listener to that proxy's source address.
+- The application does not trust X-Real-IP or X-Forwarded-For; its in-memory login limiter sees the TCP peer. Behind a proxy, this may be the proxy address for all users.
+- Do not use wildcard CORS. Set CORS_ORIGINS to the exact browser origin(s), including scheme and port where applicable.
+- Configure TLS, secure protocol versions, request size/time limits, access logging and HTTP-to-HTTPS redirects at the reverse proxy.
 
-- Pin container images to reviewed versions or immutable digests as part of release management; apply updates through reviewed pull requests.
-- Configure host firewalling, OS patching, Docker daemon access restrictions and log rotation.
-- Monitor application, proxy, database and Redis health; alert on failed backup jobs, failed restore drills, repeated authentication failures and storage exhaustion.
-- Configure encrypted off-host backups, retention and access controls. Perform scheduled download, decrypt and isolated restore drills.
-- Define and measure RPO/RTO, incident response, data retention, account provisioning/deprovisioning and security contact procedures.
-- Run independent penetration testing and review tenant isolation before any real sensitive or business-critical data is loaded.
+## Secrets
 
-## Compose usage
+Generate independent random secrets (at least 32 bytes) for ECC_SECRET_KEY and ECC_LICENSE_SIGNING_KEY. The latter is a server-side HMAC signing/verification secret. Never distribute it with client code or customer-side verifiers.
 
-For a same-host reverse proxy, retain the defaults in `.env`:
+For a new database, set ECC_BOOTSTRAP_ADMIN_EMAIL, ECC_BOOTSTRAP_ADMIN_NAME and ECC_BOOTSTRAP_ADMIN_PASSWORD for the first startup only. Use a unique password from a secret manager. Remove bootstrap values after successful initialization.
 
-```dotenv
-ECC_FRONTEND_BIND_ADDRESS=127.0.0.1
-ECC_FRONTEND_PORT=5173
-CORS_ORIGINS=https://ecc.example.com
-# Optional: only if the TLS proxy's source address is fixed and verified.
-# ECC_TRUSTED_PROXY_CIDRS=172.20.0.1/32
-```
+## Data directory and permissions
 
-The reverse proxy should connect to `http://127.0.0.1:5173` and provide HTTPS to clients. The application itself does not configure certificates or TLS. Determine the source address that the frontend container actually sees before configuring `ECC_TRUSTED_PROXY_CIDRS`; do not copy the illustrative address above without verifying the Docker network and firewall topology. The upstream proxy must overwrite incoming `X-Forwarded-For` with a sanitized client/proxy chain.
+- Set ECC_DATA_DIR to a persistent directory outside the Git working tree.
+- Restrict directory ownership to the dedicated ECC service account; use the least permissive filesystem mode practical.
+- Do not place backups in a public web root.
+- Monitor free disk space. The JSON database and local snapshots require capacity planning and tested retention.
+- Do not run multiple ECC processes against the same JSON database. There is no multi-process locking or distributed persistence layer.
 
-For local development, `CORS_ORIGINS=http://localhost:5173` remains suitable. The frontend is reachable at `http://127.0.0.1:5173` on the Docker host.
+## Backup and recovery
 
-## Explicit non-goals of this checklist
+The authenticated API backup/restore endpoints operate on business data for one organization. They do not include users/password hashes, ECC commercial license state, environment secrets or the full instance state. SHA-256 verifies content integrity, not authenticity.
 
-This file does not provision TLS, cloud networking, a secrets manager, monitoring, a backup schedule, immutable storage, MFA, or disaster recovery. Those require environment-specific infrastructure and validation. Do not interpret a successful Compose start as production certification.
+For a full-instance backup:
+1. Stop the ECC process cleanly and verify it has exited.
+2. Copy the entire ECC_DATA_DIR to encrypted off-host storage.
+3. Store the required environment secrets separately in a secret manager.
+4. Record the application commit/version alongside the backup.
+5. Restore into an isolated host and verify database readability, administrator access, organization data and application health before declaring recovery complete.
+
+This repository does not yet provide an automated encrypted off-host backup scheduler or certified full-instance restore. Do not claim RPO/RTO compliance until real timed restore drills have been completed.
+
+## Operations and release gate
+
+Before a controlled pilot, configure host patching, firewall, service supervision, disk monitoring, log rotation, alerting, secret rotation and incident response. Pin and review dependencies and runtime versions.
+
+Before production use, complete:
+- Independent threat model, security review and penetration test.
+- MFA and secure account recovery.
+- Shared rate-limit store if deploying multiple workers/instances.
+- Migration from JSON persistence to a transactional database before any multi-process deployment.
+- Tamper-evident audit retention.
+- Encrypted off-host backup automation and isolated restore certification.
+- Dependency and release SBOM governance.
+- Legal review of licensing and commercial terms.
+
+A passing CI run is not production certification.
