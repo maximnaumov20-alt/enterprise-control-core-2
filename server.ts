@@ -18,6 +18,7 @@ import {
 } from './server/licensing';
 import { hashPassword, verifyPassword } from './server/password';
 import { writeDatabaseAtomically } from './server/persistence';
+import { createLoginRateLimiter } from './server/login-rate-limiter';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -882,20 +883,15 @@ interface RateLimitBucket {
   attempts: number;
   resetAt: number;
 }
-const loginRateLimitBuckets = new Map<string, RateLimitBucket>();
+const loginRateLimiter = createLoginRateLimiter({
+  maxAttempts: AUTH_RATE_LIMIT_MAX,
+  windowSeconds: AUTH_RATE_LIMIT_WINDOW_SECONDS,
+  maxEntries: 10_000,
+  sweepEvery: 256
+});
 
 function checkLoginRateLimit(key: string): number | null {
-  const now = Date.now();
-  let bucket = loginRateLimitBuckets.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    bucket = { attempts: 0, resetAt: now + AUTH_RATE_LIMIT_WINDOW_SECONDS * 1000 };
-  }
-  bucket.attempts += 1;
-  loginRateLimitBuckets.set(key, bucket);
-  if (bucket.attempts > AUTH_RATE_LIMIT_MAX) {
-    return Math.max(Math.ceil((bucket.resetAt - now) / 1000), 1);
-  }
-  return null;
+  return loginRateLimiter.check(key);
 }
 
 // Healthcheck
