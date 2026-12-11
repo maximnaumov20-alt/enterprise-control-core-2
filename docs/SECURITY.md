@@ -18,7 +18,7 @@ ECC is an early-development project. Authentication, role checks, organization-s
 - Basic audit events are recorded for asset and user changes and are visible only to organization administrators.
 - Users can change their password after authenticating; new passwords must be at least 12 characters.
 - Initial administrator creation is a deployment/bootstrap operation, not a public registration endpoint.
-- Login throttling allows 10 attempts per client IP in a 60-second fixed window, using Redis as a shared counter store in the Compose deployment.
+- Login throttling currently uses an in-memory fixed-window counter keyed by the TCP peer address. It is local to one Node.js process, resets on restart, and is not shared across workers or replicas.
 
 ## Important remaining limitations
 
@@ -57,10 +57,6 @@ A private vulnerability reporting channel has not yet been configured. Do not pu
 
 ## Login rate limiting
 
-The login endpoint allows 10 attempts per client IP in a 60-second fixed window.
+The login endpoint currently uses an in-memory fixed-window counter keyed by the TCP peer address. It is local to one Node.js process, resets on restart, and is not shared across workers or API replicas. It is not a distributed brute-force protection control.
 
-Compose runs Redis and the API uses it as a shared counter store, so limits apply across API workers and instances that share the same Redis database. If Redis is unavailable, login requests fail closed with HTTP 503 rather than silently disabling throttling.
-
-The in-memory limiter is only a development/test fallback when `REDIS_URL` is not configured. Do not use that fallback with multiple workers or API replicas.
-
-The API obtains the client address from `X-Real-IP` when present. This header is trusted only because the supplied Nginx gateway overwrites it with the TCP peer address. Keep the API on a private network, do not publish its port directly, and use a trusted reverse proxy that overwrites `X-Real-IP`. The application intentionally does not trust arbitrary `X-Forwarded-For` values.
+The application deliberately does not trust caller-supplied `X-Real-IP` or `X-Forwarded-For` headers. Behind a reverse proxy, requests may therefore share the proxy's TCP peer address. A production deployment that needs per-client limits across multiple workers must add a shared rate-limit store and an explicitly configured trusted-proxy boundary, then test that untrusted clients cannot spoof their source address.
