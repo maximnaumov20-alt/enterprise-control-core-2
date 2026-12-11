@@ -318,6 +318,119 @@ async function assertLegacyDemoAccountsMigrateWithBackup(tsxBin: string) {
   }
 }
 
+async function assertTenantIsolation(tsxBin: string) {
+  const tenantDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-tenant-isolation-'));
+  const now = new Date().toISOString();
+  const [orgOneHash, orgTwoHash] = await Promise.all([
+    hashPassword('TenantOnePassword123!'),
+    hashPassword('TenantTwoPassword123!')
+  ]);
+  const database = {
+    securityBootstrapVersion: 1,
+    organizations: [
+      { id: 1, name: 'Tenant One', created_at: now },
+      { id: 2, name: 'Tenant Two', created_at: now }
+    ],
+    users: [
+      { id: 1, organization_id: 1, email: 'tenant-one@example.com', full_name: 'Tenant One Admin', password_hash: orgOneHash, role: 'admin', is_active: true, token_version: 1, version: 1, created_at: now },
+      { id: 2, organization_id: 2, email: 'tenant-two@example.com', full_name: 'Tenant Two Admin', password_hash: orgTwoHash, role: 'admin', is_active: true, token_version: 1, version: 1, created_at: now }
+    ],
+    departments: [
+      { id: 1, organization_id: 1, version: 1, name: 'Tenant One Dept', code: 'ONE', created_at: now },
+      { id: 2, organization_id: 2, version: 1, name: 'Tenant Two Dept', code: 'TWO', created_at: now }
+    ],
+    employees: [
+      { id: 1, organization_id: 1, version: 1, employee_number: 'ONE-1', full_name: 'Tenant One Employee', department_id: 1, email: null, job_title: null, phone: null, is_active: true, created_at: now, updated_at: now },
+      { id: 2, organization_id: 2, version: 1, employee_number: 'TWO-1', full_name: 'Tenant Two Employee', department_id: 2, email: null, job_title: null, phone: null, is_active: true, created_at: now, updated_at: now }
+    ],
+    assets: [
+      { id: 101, organization_id: 1, name: 'Tenant One Asset', asset_tag: 'ONE-101', category: 'Test', manufacturer: null, model: null, serial_number: null, assigned_to: null, status: 'active', created_at: now, updated_at: now, version: 1 },
+      { id: 202, organization_id: 2, name: 'Tenant Two Asset', asset_tag: 'TWO-202', category: 'Test', manufacturer: null, model: null, serial_number: null, assigned_to: null, status: 'active', created_at: now, updated_at: now, version: 1 }
+    ],
+    maintenanceRequests: [
+      { id: 1, organization_id: 1, asset_id: 101, requested_by_user_id: 1, assigned_to_user_id: null, title: 'Tenant One Request', description: 'Private to tenant one', priority: 'normal', status: 'open', created_at: now, updated_at: now, resolved_at: null, version: 1 },
+      { id: 2, organization_id: 2, asset_id: 202, requested_by_user_id: 2, assigned_to_user_id: null, title: 'Tenant Two Request', description: 'Private to tenant two', priority: 'normal', status: 'open', created_at: now, updated_at: now, resolved_at: null, version: 1 }
+    ],
+    softwareLicenses: [],
+    auditEvents: [],
+    recoveryDrills: [],
+    licenses: [],
+    counters: { user: 2, department: 2, employee: 2, asset: 202, maintenance: 2, software: 0, audit: 0, recoveryDrill: 0 }
+  };
+  fs.writeFileSync(path.join(tenantDataDir, 'ecc_store.json'), JSON.stringify(database, null, 2), 'utf-8');
+
+  const port = 3992;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const proc = spawn(tsxBin, ['server.ts'], {
+    env: {
+      ...process.env,
+      ECC_PORT: String(port),
+      ECC_DATA_DIR: tenantDataDir,
+      ECC_DISABLE_VITE: 'true',
+      ECC_SECRET_KEY: 'ecc-tenant-isolation-test-secret-key-at-least-32-bytes',
+      ECC_LICENSE_SIGNING_KEY: TEST_LICENSE_SIGNING_KEY
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let stderr = '';
+  proc.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 75; attempt += 1) {
+      try {
+        const health = await fetch(`${baseUrl}/health`);
+        if (health.ok) { ready = true; break; }
+      } catch { /* server is still starting */ }
+      await sleep(200);
+    }
+    assert.equal(ready, true, `Tenant isolation test server failed to start: ${stderr}`);
+
+    async function tenantLogin(email: string, password: string): Promise<string> {
+      const response = await fetch(`${baseUrl}/api/v1/auth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ username: email, password })
+      });
+      assert.equal(response.status, 200);
+      return (await response.json() as any).access_token as string;
+    }
+    const tokenOne = await tenantLogin('tenant-one@example.com', 'TenantOnePassword123!');
+    const tokenTwo = await tenantLogin('tenant-two@example.com', 'TenantTwoPassword123!');
+
+    async function tenantGet(route: string, token: string) {
+      const response = await fetch(`${baseUrl}${route}`, { headers: { Authorization: `Bearer ${token}` } });
+      return { status: response.status, json: response.headers.get('content-type')?.includes('application/json') ? await response.json() : null };
+    }
+    const assetsOne = await tenantGet('/api/v1/assets', tokenOne);
+    assert.equal(assetsOne.status, 200);
+    assert.deepEqual(assetsOne.json.map((asset: any) => asset.id), [101]);
+    assert.equal((await tenantGet('/api/v1/assets/202', tokenOne)).status, 404);
+    assert.equal((await tenantGet('/api/v1/maintenance-requests/2', tokenOne)).status, 404);
+    assert.deepEqual((await tenantGet('/api/v1/departments', tokenOne)).json.map((item: any) => item.id), [1]);
+    assert.deepEqual((await tenantGet('/api/v1/employees', tokenOne)).json.map((item: any) => item.id), [1]);
+    assert.deepEqual((await tenantGet('/api/v1/users', tokenOne)).json.map((item: any) => item.id), [1]);
+
+    const otherTenantAsset = await fetch(`${baseUrl}/api/v1/assets/202`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expected_version: 1, name: 'Cross-tenant overwrite' })
+    });
+    assert.equal(otherTenantAsset.status, 404);
+    const backupResponse = await fetch(`${baseUrl}/api/v1/system/backup`, {
+      headers: { Authorization: `Bearer ${tokenOne}` }
+    });
+    assert.equal(backupResponse.status, 200);
+    const backup = await backupResponse.json() as any;
+    assert.equal(backup.organization.id, 1);
+    assert.deepEqual(backup.assets.map((asset: any) => asset.id), [101]);
+    assert.equal(JSON.stringify(backup).includes('Tenant Two'), false);
+  } finally {
+    if (proc.pid && proc.exitCode === null) proc.kill('SIGTERM');
+    await sleep(200);
+    fs.rmSync(tenantDataDir, { recursive: true, force: true });
+  }
+}
+
 async function assertCorruptDatabaseFailsClosed(tsxBin: string) {
   const corruptDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-corrupt-db-'));
   const dbFile = path.join(corruptDataDir, 'ecc_store.json');
@@ -372,6 +485,8 @@ async function runTests() {
   await assertMissingBootstrapFailsClosed(tsxBin);
   await assertCorruptDatabaseFailsClosed(tsxBin);
   await assertLegacyDemoAccountsMigrateWithBackup(tsxBin);
+  await assertTenantIsolation(tsxBin);
+  console.log('✓ Multi-tenant API isolation across assets, maintenance, departments, employees, users and backups.');
   console.log('✓ Password storage, required first-run bootstrap, legacy-account migration backup and corrupt-database fail-closed checks.');
   const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-test-'));
   const serverProc = spawn(tsxBin, ['server.ts'], {
