@@ -100,11 +100,11 @@ async function assertCorruptDatabaseFailsClosed(tsxBin: string) {
 async function runTests() {
   const tsxBin = path.resolve(process.cwd(), 'node_modules', '.bin', 'tsx');
 
-  assert.equal(verifyPassword('legacy-password', 'legacy-password'), false,
+  assert.equal(await verifyPassword('legacy-password', 'legacy-password'), false,
     'Legacy plaintext password values must never authenticate.');
-  const passwordHash = hashPassword('StrongTestPassword123!');
-  assert.equal(verifyPassword('StrongTestPassword123!', passwordHash), true);
-  assert.equal(verifyPassword('WrongPassword123!', passwordHash), false);
+  const passwordHash = await hashPassword('StrongTestPassword123!');
+  assert.equal(await verifyPassword('StrongTestPassword123!', passwordHash), true);
+  assert.equal(await verifyPassword('WrongPassword123!', passwordHash), false);
   await assertCorruptDatabaseFailsClosed(tsxBin);
   console.log('✓ Password storage rejects plaintext credentials; corrupt database startup fails closed.');
   const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-test-'));
