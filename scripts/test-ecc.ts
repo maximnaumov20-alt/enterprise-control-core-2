@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { signOfflineLicenseToken } from '../server/licensing';
 import { hashPassword, verifyPassword } from '../server/password';
+import { writeDatabaseAtomically } from '../server/persistence';
 
 const TEST_PORT = 3999;
 const TEST_LICENSE_SIGNING_KEY = 'ecc-test-offline-license-signing-key-at-least-32-bytes';
@@ -55,6 +56,30 @@ async function apiJson(route: string, token: string, init: RequestInit = {}) {
     json = text;
   }
   return { status: res.status, headers: res.headers, json, text };
+}
+
+function assertAtomicDatabasePersistence() {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-atomic-db-'));
+  const dbFile = path.join(tempDir, 'ecc_store.json');
+  try {
+    fs.writeFileSync(dbFile, '{"version":1}', 'utf-8');
+    writeDatabaseAtomically(dbFile, '{"version":2}');
+    assert.equal(fs.readFileSync(dbFile, 'utf-8'), '{"version":2}',
+      'Atomic persistence must replace the complete database snapshot.');
+
+    const blockedTarget = path.join(tempDir, 'blocked-target');
+    fs.mkdirSync(blockedTarget);
+    assert.throws(
+      () => writeDatabaseAtomically(blockedTarget, '{"mustNotPersist":true}'),
+      'A failed rename must be reported to the caller.'
+    );
+    assert.equal(fs.statSync(blockedTarget).isDirectory(), true,
+      'A failed write must not damage the existing destination.');
+    const leftovers = fs.readdirSync(tempDir).filter(name => name.endsWith('.tmp'));
+    assert.deepEqual(leftovers, [], 'Failed writes must clean up temporary files.');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 async function assertMissingBootstrapFailsClosed(tsxBin: string) {
@@ -229,6 +254,8 @@ async function assertCorruptDatabaseFailsClosed(tsxBin: string) {
 
 async function runTests() {
   const tsxBin = path.resolve(process.cwd(), 'node_modules', '.bin', 'tsx');
+  assertAtomicDatabasePersistence();
+  console.log('✓ Atomic database persistence replaces complete snapshots and propagates write failures.');
 
   assert.equal(verifyPassword('legacy-password', 'legacy-password'), false,
     'Legacy plaintext password values must never authenticate.');
