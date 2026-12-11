@@ -14,14 +14,14 @@ ECC — проект ранней стадии разработки. Налич�
 - API backup/restore ограничен текущей организацией; restore проверяет обязательную SHA-256 контрольную сумму до замены бизнес-коллекций.
 - Локальные снимки и sidecar-файлы создаются с правами 0600 в каталоге 0700.
 - API реализует серверную RBAC-проверку и tenant scoping; интеграционные тесты проверяют попытки доступа к чужим записям.
-- Login throttling использует in-memory fixed-window counter по TCP peer address. Клиентские X-Real-IP и X-Forwarded-For не принимаются как источник IP.
+- Login throttling использует in-memory fixed-window counter. По умолчанию ключом служит TCP peer address. X-Real-IP учитывается только если непосредственный TCP peer включён в ECC_TRUSTED_PROXY_IPS (точный список IP, без CIDR); доверенный proxy обязан перезаписывать этот заголовок. X-Forwarded-For не разбирается.
 - Настроены базовые HTTP security headers, строгий CORS allowlist и лимит размера JSON request body.
 
 ## Ограничения
 
 - **Хранилище:** JSON-файл рассчитан на single-process сценарий. Нет транзакций уровня СУБД, multi-process coordination или горизонтального масштабирования.
 - **Rate limiting:** счётчик находится в памяти одного процесса, сбрасывается при рестарте и не разделяется между workers/репликами. Защита от brute force в многосерверной среде не реализована.
-- **Reverse proxy:** сервер использует TCP peer address. За reverse proxy все клиенты могут выглядеть как один адрес. Не включайте доверие к заголовкам прокси без явно заданной и протестированной доверенной границы.
+- **Reverse proxy:** без ECC_TRUSTED_PROXY_IPS все клиенты за proxy могут выглядеть как один адрес. Разрешайте только точные IP непосредственных proxy peers и только если proxy перезаписывает X-Real-IP; не используйте CIDR или общий/untrusted proxy сегмент. X-Forwarded-For не используется.
 - **Токены:** нет refresh-token rotation и списка индивидуального отзыва. Украденный bearer token может работать до истечения TTL или массового отзыва через token_version.
 - **Учётные записи:** MFA, account lockout, password reset и email verification не реализованы.
 - **Аудит:** события приложения не являются tamper-proof или криптографически связанными; администратор файловой БД может их изменить.
