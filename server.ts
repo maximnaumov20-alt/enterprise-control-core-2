@@ -16,6 +16,7 @@ import {
   verifyOfflineLicenseToken
 } from './server/licensing';
 import { hashPassword, verifyPassword } from './server/password';
+import { writeDatabaseAtomically } from './server/persistence';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -642,12 +643,6 @@ function createInitialDatabase(admin: BootstrapAdminConfig): EccDatabase {
   };
 }
 
-function writeDatabaseAtomically(filePath: string, contents: string) {
-  const tempPath = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tempPath, contents, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-  fs.renameSync(tempPath, filePath);
-}
-
 function backupDatabaseBeforeMigration(raw: string): string {
   fs.mkdirSync(BACKUPS_DIR, { recursive: true, mode: 0o700 });
   const backupPath = path.join(BACKUPS_DIR, `ecc-pre-admin-bootstrap-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
@@ -728,14 +723,12 @@ try {
   throw new Error('Database initialization failed. Check bootstrap configuration and restore a valid backup if needed.');
 }
 
-function saveDb() {
+function saveDb(): void {
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
-  } catch (e) {
-    console.error('Failed to save DB file:', e);
+    writeDatabaseAtomically(DB_FILE, JSON.stringify(db, null, 2));
+  } catch (error) {
+    console.error(`Failed to persist database at ${DB_FILE}.`, error);
+    throw new Error('Database persistence failed. The request was not committed to durable storage.', { cause: error });
   }
 }
 
