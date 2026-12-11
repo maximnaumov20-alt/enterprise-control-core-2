@@ -9,9 +9,9 @@
 3. Put a maintained reverse proxy on the same host and terminate TLS there.
 4. Keep ECC_DATA_DIR on a persistent filesystem with restrictive ownership and permissions.
 5. Supply secrets through a secret manager or protected service environment, never source control.
-6. Restrict host firewall access to the TLS proxy and administrative access only.
+6. Restrict host firewall access to the TLS proxy and administrative access only.\n7. Adapt the systemd and Nginx examples to the host paths, user, domain and certificate locations; validate with systemd-analyze verify and nginx -t before enabling them.
 
-This is a deployment outline, not an installer or a production-certified topology. No systemd unit, container image or cloud infrastructure is shipped in this repository.
+This is a deployment example, not a production-certified topology or one-command installer. Example templates are provided in deploy/systemd/ecc.service.example and deploy/nginx/ecc.conf.example. No container image or cloud infrastructure is shipped.
 
 ## Network and proxy
 
@@ -19,13 +19,13 @@ This is a deployment outline, not an installer or a production-certified topolog
 - If the reverse proxy is on another host, explicitly set ECC_HOST to a private interface address and firewall the listener to that proxy's source address.
 - By default the application ignores X-Real-IP and X-Forwarded-For. For a directly connected local Nginx proxy, set ECC_TRUSTED_PROXY_IPS=127.0.0.1 only when Nginx overwrites X-Real-IP with $remote_addr. For a remote proxy, allowlist only its exact source IP and firewall the app listener to that proxy. CIDR ranges and X-Forwarded-For parsing are not supported. The limiter remains process-local.
 - Do not use wildcard CORS. Set CORS_ORIGINS to the exact browser origin(s), including scheme and port where applicable.
-- Configure TLS, secure protocol versions, request size/time limits, access logging and HTTP-to-HTTPS redirects at the reverse proxy.
+- The Nginx example includes a per-client login request limit using $binary_remote_addr. It assumes Nginx is directly reached by clients. If another load balancer is in front, do not copy this trust model; configure and validate Nginx real_ip handling for exact upstream proxies first.\n- Configure TLS, secure protocol versions, request size/time limits, access logging and HTTP-to-HTTPS redirects at the reverse proxy.
 
 ## Secrets
 
 Generate independent random secrets (at least 32 bytes) for ECC_SECRET_KEY and ECC_LICENSE_SIGNING_KEY. The latter is a server-side HMAC signing/verification secret. Never distribute it with client code or customer-side verifiers.
 
-For a new database, set ECC_BOOTSTRAP_ADMIN_EMAIL, ECC_BOOTSTRAP_ADMIN_NAME and ECC_BOOTSTRAP_ADMIN_PASSWORD for the first startup only. Use a unique password from a secret manager. Remove bootstrap values after successful initialization.
+For a new database, set ECC_BOOTSTRAP_ADMIN_EMAIL, ECC_BOOTSTRAP_ADMIN_NAME and ECC_BOOTSTRAP_ADMIN_PASSWORD for the first startup only. Use a unique password from a secret manager. Remove bootstrap values after successful initialization. The systemd example expects an environment file at /etc/ecc/ecc.env; set ECC_DATA_DIR=/var/lib/ecc, ECC_HOST=127.0.0.1 and, when using the supplied local Nginx proxy, ECC_TRUSTED_PROXY_IPS=127.0.0.1. Keep the environment file readable only by root and the ECC service account as needed.
 
 ## Data directory and permissions
 
