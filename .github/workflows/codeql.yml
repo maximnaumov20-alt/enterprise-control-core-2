@@ -14,7 +14,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: codeql-\${{ github.workflow }}-\${{ github.ref }}
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
