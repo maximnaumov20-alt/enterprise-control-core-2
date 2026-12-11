@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import net from 'node:net';
 import multer from 'multer';
 import { fileURLToPath } from 'url';
 import {
@@ -795,6 +796,22 @@ if (!Number.isInteger(AUTH_RATE_LIMIT_MAX) || AUTH_RATE_LIMIT_MAX < 1 || !Number
   throw new Error('Authentication rate-limit settings must be positive integers.');
 }
 
+function normalizeIpAddress(value: string): string | null {
+  const ip = value.trim();
+  if (net.isIP(ip) === 0) return null;
+  return ip.toLowerCase().startsWith('::ffff:') ? ip.slice(7) : ip;
+}
+
+const rawTrustedProxyIps = (process.env.ECC_TRUSTED_PROXY_IPS || '')
+  .split(',')
+  .map(value => value.trim())
+  .filter(Boolean);
+const normalizedTrustedProxyIps = rawTrustedProxyIps.map(normalizeIpAddress);
+if (normalizedTrustedProxyIps.some(value => value === null)) {
+  throw new Error('ECC_TRUSTED_PROXY_IPS must contain only exact IP addresses (CIDR ranges are not supported).');
+}
+const TRUSTED_PROXY_IPS = new Set(normalizedTrustedProxyIps as string[]);
+
 const LICENSE_SIGNING = resolveLicenseSigningKey();
 
 function getOrgEntitlements(orgId: number) {
@@ -892,9 +909,15 @@ const DUMMY_PASSWORD_HASH = 'scrypt:00112233445566778899aabbccddeeff:0404f34da1d
 // Auth Login
 app.post('/api/v1/auth/token', async (req, res, next) => {
   try {
-  // X-Real-IP and X-Forwarded-For are caller-controlled unless a trusted-proxy
-  // boundary is explicitly configured. Use the actual TCP peer for this limiter.
-  const clientIp = req.socket.remoteAddress || 'unknown';
+  // Trust X-Real-IP only when the direct TCP peer is explicitly allowlisted.
+  // The trusted proxy must overwrite this header; X-Forwarded-For is never parsed.
+  const socketIp = normalizeIpAddress(req.socket.remoteAddress || '');
+  const realIpHeader = typeof req.headers['x-real-ip'] === 'string'
+    ? normalizeIpAddress(req.headers['x-real-ip'] as string)
+    : null;
+  const clientIp = socketIp && TRUSTED_PROXY_IPS.has(socketIp) && realIpHeader
+    ? realIpHeader
+    : (socketIp || 'unknown');
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const rawEmail = typeof body.username === 'string' ? body.username : body.email;
   const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
