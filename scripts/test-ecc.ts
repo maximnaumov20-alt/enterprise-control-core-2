@@ -425,6 +425,20 @@ async function assertTenantIsolation(tsxBin: string) {
     }
     const assetsOne = await tenantGet('/api/v1/assets', tokenOne);
     assert.equal(assetsOne.status, 200);
+    const assetsTwo = await tenantGet('/api/v1/assets', tokenTwo);
+    assert.equal(assetsTwo.status, 200);
+    const telemetryOne = await tenantGet('/api/v1/system/telemetry', tokenOne);
+    assert.equal(telemetryOne.status, 200);
+    assert.ok(telemetryOne.json.recent_logs.every((entry: any) => entry.organization_id === 1),
+      'Tenant one telemetry must contain only tenant one HTTP logs.');
+    assert.equal(telemetryOne.json.recent_logs.some((entry: any) => entry.user_id === 2), false,
+      'Tenant one telemetry must not expose tenant two user activity.');
+    const telemetryTwo = await tenantGet('/api/v1/system/telemetry', tokenTwo);
+    assert.equal(telemetryTwo.status, 200);
+    assert.ok(telemetryTwo.json.recent_logs.every((entry: any) => entry.organization_id === 2),
+      'Tenant two telemetry must contain only tenant two HTTP logs.');
+    assert.equal(telemetryTwo.json.recent_logs.some((entry: any) => entry.user_id === 1), false,
+      'Tenant two telemetry must not expose tenant one user activity.');
     assert.deepEqual(assetsOne.json.map((asset: any) => asset.id), [101]);
     assert.equal((await tenantGet('/api/v1/assets/202', tokenOne)).status, 404);
     assert.equal((await tenantGet('/api/v1/maintenance-requests/2', tokenOne)).status, 404);
