@@ -1075,19 +1075,26 @@ app.post('/api/v1/users', authenticate, async (req, res, next) => {
   if (user.role !== 'admin') {
     return res.status(403).json({ detail: 'Только администратор может создавать пользователей' });
   }
-  const { email, full_name, password, role } = req.body || {};
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    return res.status(422).json({ detail: 'Тело запроса должно быть JSON-объектом' });
+  }
+  const allowedFields = new Set(['email', 'full_name', 'password', 'role']);
+  if (Object.keys(req.body).some(field => !allowedFields.has(field))) {
+    return res.status(422).json({ detail: 'Запрос содержит неизвестные поля' });
+  }
+  const { email, full_name, password, role } = req.body;
   const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
   const cleanName = typeof full_name === 'string' ? full_name.trim() : '';
-  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    return res.status(422).json({ detail: 'Укажите корректный email' });
+  if (!cleanEmail || cleanEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(422).json({ detail: 'Укажите корректный email (не более 254 символов)' });
   }
-  if (!cleanName) {
-    return res.status(422).json({ detail: 'ФИО пользователя обязательно' });
+  if (!cleanName || cleanName.length > 120) {
+    return res.status(422).json({ detail: 'ФИО пользователя обязательно (не более 120 символов)' });
   }
   if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
     return res.status(422).json({ detail: 'Пароль должен содержать от 12 до 128 символов' });
   }
-  if (!['admin', 'editor', 'viewer'].includes(role)) {
+  if (typeof role !== 'string' || !['admin', 'editor', 'viewer'].includes(role)) {
     return res.status(422).json({ detail: 'Недопустимая роль пользователя' });
   }
   if (db.users.some(u => u.email.toLowerCase() === cleanEmail)) {
@@ -1120,7 +1127,7 @@ app.post('/api/v1/users', authenticate, async (req, res, next) => {
     email: cleanEmail,
     full_name: cleanName,
     password_hash: passwordHash,
-    role,
+    role: role as UserRole,
     is_active: true,
     token_version: 1,
     version: 1,
@@ -1154,23 +1161,36 @@ app.patch('/api/v1/users/:id', authenticate, (req, res) => {
   if (user.role !== 'admin') {
     return res.status(403).json({ detail: 'Только администратор может изменять пользователей' });
   }
-  const targetId = parseInt(req.params.id, 10);
+  if (!/^[1-9]\d*$/.test(req.params.id)) {
+    return res.status(422).json({ detail: 'Некорректный идентификатор пользователя' });
+  }
+  const targetId = Number(req.params.id);
+  if (!Number.isSafeInteger(targetId)) {
+    return res.status(422).json({ detail: 'Некорректный идентификатор пользователя' });
+  }
   const target = db.users.find(u => u.id === targetId && u.organization_id === user.organization_id);
   if (!target) {
     return res.status(404).json({ detail: 'Пользователь не найден' });
   }
-  const { expected_version, full_name, role, is_active } = req.body || {};
-  if (typeof expected_version !== 'number') {
-    return res.status(422).json({ detail: 'expected_version обязателен' });
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    return res.status(422).json({ detail: 'Тело запроса должно быть JSON-объектом' });
+  }
+  const allowedFields = new Set(['expected_version', 'full_name', 'role', 'is_active']);
+  if (Object.keys(req.body).some(field => !allowedFields.has(field))) {
+    return res.status(422).json({ detail: 'Запрос содержит неизвестные поля' });
+  }
+  const { expected_version, full_name, role, is_active } = req.body;
+  if (!Number.isSafeInteger(expected_version) || expected_version <= 0) {
+    return res.status(422).json({ detail: 'expected_version должен быть положительным целым числом' });
   }
   if (target.version !== expected_version) {
     return res.status(409).json({ detail: 'Конфликт версий записи. Обновите данные.' });
   }
 
-  if (full_name !== undefined && (typeof full_name !== 'string' || !full_name.trim())) {
-    return res.status(422).json({ detail: 'full_name не может быть пустым' });
+  if (full_name !== undefined && (typeof full_name !== 'string' || !full_name.trim() || full_name.trim().length > 120)) {
+    return res.status(422).json({ detail: 'full_name должен содержать от 1 до 120 символов' });
   }
-  if (role !== undefined && !['admin', 'editor', 'viewer'].includes(role)) {
+  if (role !== undefined && (typeof role !== 'string' || !['admin', 'editor', 'viewer'].includes(role))) {
     return res.status(422).json({ detail: 'Недопустимая роль пользователя' });
   }
   if (is_active !== undefined && typeof is_active !== 'boolean') {
