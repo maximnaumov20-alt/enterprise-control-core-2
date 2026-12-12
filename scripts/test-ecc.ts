@@ -1010,7 +1010,6 @@ async function runTests() {
       });
       assert.equal(invalid.status, 422);
     }
-    const beforeMaintValidation = await apiJson('/api/v1/maintenance-requests', editorToken);
     const validationMaint = await apiJson('/api/v1/maintenance-requests', editorToken, {
       method: 'POST',
       body: JSON.stringify({ asset_id: assetA.json.id, title: 'Validation baseline', description: 'Must remain unchanged' })
