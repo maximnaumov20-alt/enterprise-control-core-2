@@ -482,6 +482,37 @@ async function assertTenantIsolation(tsxBin: string) {
     assert.equal(tenantTwoAfterRestore.json.name, 'Tenant Two Asset',
       'Restoring tenant one must not modify tenant two records.');
 
+    // A restore must not partially commit when durable persistence fails.
+    // Replace the database file with a directory to force the atomic rename to fail.
+    const tenantDbFile = path.join(tenantDataDir, 'ecc_store.json');
+    const tenantDbBackupFile = path.join(tenantDataDir, 'ecc_store.json.before-failed-restore');
+    const committedBeforeFailedRestore = fs.readFileSync(tenantDbFile, 'utf-8');
+    const auditCountBeforeFailedRestore = (JSON.parse(committedBeforeFailedRestore) as any).auditEvents
+      .filter((event: any) => event.organization_id === 1 && event.action === 'system.restore').length;
+    fs.renameSync(tenantDbFile, tenantDbBackupFile);
+    fs.mkdirSync(tenantDbFile);
+    try {
+      const failedPersistenceRestore = await fetch(`${baseUrl}/api/v1/system/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenOne}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(backup)
+      });
+      assert.equal(failedPersistenceRestore.status, 500,
+        'Restore must report failure when its atomic database commit cannot be persisted.');
+      const inMemoryAfterFailedRestore = await tenantGet('/api/v1/assets/101', tokenOne);
+      assert.equal(inMemoryAfterFailedRestore.status, 200);
+      assert.equal(inMemoryAfterFailedRestore.json.name, 'Tenant One Asset',
+        'Failed restore must roll back in-memory state to the last committed snapshot.');
+    } finally {
+      fs.rmSync(tenantDbFile, { recursive: true, force: true });
+      fs.renameSync(tenantDbBackupFile, tenantDbFile);
+    }
+    const restoredDatabaseAfterFailure = JSON.parse(fs.readFileSync(tenantDbFile, 'utf-8')) as any;
+    const auditCountAfterFailedRestore = restoredDatabaseAfterFailure.auditEvents
+      .filter((event: any) => event.organization_id === 1 && event.action === 'system.restore').length;
+    assert.equal(auditCountAfterFailedRestore, auditCountBeforeFailedRestore,
+      'Failed restore must not persist a restore audit event without the restored data.');
+
     // A checksum mismatch must be rejected before any collection is mutated.
     const tamperedBackup = structuredClone(backup);
     tamperedBackup.assets[0].name = 'Tampered asset';
