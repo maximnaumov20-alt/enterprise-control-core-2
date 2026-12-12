@@ -1765,7 +1765,7 @@ app.post('/api/v1/assets/import', authenticate, upload.single('file'), (req, res
     });
   }
 
-  if (records.length < 2) return res.json({ created: 0, skipped: 0, errors: [] });
+  if (records.length === 0) return res.json({ created: 0, skipped: 0, errors: [] });
   if (records.length - 1 > MAX_ASSET_IMPORT_ROWS) {
     return res.status(422).json({ detail: 'CSV не может содержать более ' + MAX_ASSET_IMPORT_ROWS + ' строк' });
   }
@@ -1777,6 +1777,11 @@ app.post('/api/v1/assets/import', authenticate, upload.single('file'), (req, res
     return res.status(422).json({
       detail: 'CSV содержит неизвестные или повторяющиеся заголовки либо не содержит обязательные name и asset_tag'
     });
+  }
+
+  if (records.length === 1) return res.json({ created: 0, skipped: 0, errors: [] });
+  if (records.slice(1).some(record => record.length !== headers.length)) {
+    return res.status(422).json({ detail: 'Количество столбцов в одной или нескольких строках не совпадает с заголовками CSV' });
   }
 
   const errors: { row: number; error: string }[] = [];
