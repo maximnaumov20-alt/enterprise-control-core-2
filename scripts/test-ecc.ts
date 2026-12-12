@@ -774,6 +774,57 @@ async function runTests() {
     );
     console.log('✓ 6. RBAC matrix enforced for admin, editor & viewer');
 
+    // Employee endpoints reject coercible non-string values and non-boolean flags.
+    const invalidEmployeeCreate = await apiJson('/api/v1/employees', editorToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        employee_number: 'EMP-INVALID-1',
+        full_name: 'Invalid Employee',
+        department_id: '1',
+        email: 123
+      })
+    });
+    assert.equal(invalidEmployeeCreate.status, 422);
+
+    const employeeCreate = await apiJson('/api/v1/employees', editorToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        employee_number: 'EMP-STRICT-1',
+        full_name: 'Strict Validation Employee',
+        department_id: null,
+        email: 'strict@example.test',
+        job_title: 'Operator',
+        phone: null
+      })
+    });
+    assert.equal(employeeCreate.status, 201);
+    assert.equal(employeeCreate.json.is_active, true);
+
+    const invalidEmployeePatch = await apiJson(`/api/v1/employees/${employeeCreate.json.id}`, editorToken, {
+      method: 'PATCH',
+      body: JSON.stringify({ expected_version: 1, is_active: 'false' })
+    });
+    assert.equal(invalidEmployeePatch.status, 422);
+    const invalidEmployeeTextPatch = await apiJson(`/api/v1/employees/${employeeCreate.json.id}`, editorToken, {
+      method: 'PATCH',
+      body: JSON.stringify({ expected_version: 1, full_name: { value: 'Injected' } })
+    });
+    assert.equal(invalidEmployeeTextPatch.status, 422);
+
+    const employeeAfterRejectedPatches = await apiJson('/api/v1/employees', editorToken);
+    const unchangedEmployee = employeeAfterRejectedPatches.json.find((item: any) => item.id === employeeCreate.json.id);
+    assert.equal(unchangedEmployee.is_active, true);
+    assert.equal(unchangedEmployee.full_name, 'Strict Validation Employee');
+
+    const employeePatch = await apiJson(`/api/v1/employees/${employeeCreate.json.id}`, editorToken, {
+      method: 'PATCH',
+      body: JSON.stringify({ expected_version: 1, is_active: false, job_title: null })
+    });
+    assert.equal(employeePatch.status, 200);
+    assert.equal(employeePatch.json.is_active, false);
+    assert.equal(employeePatch.json.job_title, null);
+    console.log('✓ 6a. Employee API strict JSON type validation & no mutation on rejected input');
+
     // 7. Assets CRUD, validation, optimistic locking & atomic bulk update
     const assetA = await apiJson('/api/v1/assets', editorToken, {
       method: 'POST',

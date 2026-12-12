@@ -1361,16 +1361,31 @@ app.post('/api/v1/employees', authenticate, (req, res) => {
   if (user.role === 'viewer') {
     return res.status(403).json({ detail: 'Недостаточно прав' });
   }
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    return res.status(422).json({ detail: 'Тело запроса должно быть JSON-объектом' });
+  }
   const { employee_number, full_name, department_id, email, job_title, phone } = req.body;
-  const cleanNum = typeof employee_number === 'string' ? employee_number.trim() : '';
-  const cleanName = typeof full_name === 'string' ? full_name.trim() : '';
+  if (typeof employee_number !== 'string' || typeof full_name !== 'string') {
+    return res.status(422).json({ detail: 'Табельный номер и ФИО должны быть строками' });
+  }
+  for (const [field, value] of Object.entries({ email, job_title, phone })) {
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      return res.status(422).json({ detail: `Поле ${field} должно быть строкой или null` });
+    }
+  }
+  if (department_id !== undefined && department_id !== null &&
+      (!Number.isSafeInteger(department_id) || department_id <= 0)) {
+    return res.status(422).json({ detail: 'department_id должен быть положительным целым числом или null' });
+  }
+  const cleanNum = employee_number.trim();
+  const cleanName = full_name.trim();
   if (!cleanNum || !cleanName) {
     return res.status(422).json({ detail: 'Табельный номер и ФИО обязательны' });
   }
   if (db.employees.some(e => e.organization_id === user.organization_id && e.employee_number.toLowerCase() === cleanNum.toLowerCase())) {
     return res.status(409).json({ detail: 'Сотрудник с таким табельным номером уже существует' });
   }
-  const deptId = department_id ? Number(department_id) : null;
+  const deptId = department_id ?? null;
   if (deptId !== null && !db.departments.some(d => d.id === deptId && d.organization_id === user.organization_id)) {
     return res.status(422).json({ detail: 'Подразделение должно принадлежать вашей организации' });
   }
@@ -1384,9 +1399,9 @@ app.post('/api/v1/employees', authenticate, (req, res) => {
     employee_number: cleanNum,
     full_name: cleanName,
     department_id: deptId,
-    email: email ? String(email).trim().toLowerCase() : null,
-    job_title: job_title ? String(job_title).trim() : null,
-    phone: phone ? String(phone).trim() : null,
+    email: typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null,
+    job_title: typeof job_title === 'string' && job_title.trim() ? job_title.trim() : null,
+    phone: typeof phone === 'string' && phone.trim() ? phone.trim() : null,
     is_active: true,
     created_at: now,
     updated_at: now
@@ -1412,30 +1427,50 @@ app.patch('/api/v1/employees/:id', authenticate, (req, res) => {
   if (!emp) {
     return res.status(404).json({ detail: 'Сотрудник не найден' });
   }
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    return res.status(422).json({ detail: 'Тело запроса должно быть JSON-объектом' });
+  }
   const { expected_version, employee_number, full_name, department_id, email, job_title, phone, is_active } = req.body;
-  if (typeof expected_version !== 'number') {
-    return res.status(422).json({ detail: 'expected_version обязателен' });
+  if (!Number.isSafeInteger(expected_version) || expected_version <= 0) {
+    return res.status(422).json({ detail: 'expected_version должен быть положительным целым числом' });
   }
   if (emp.version !== expected_version) {
     return res.status(409).json({ detail: 'Конфликт версий записи' });
   }
+  for (const [field, value] of Object.entries({ employee_number, full_name })) {
+    if (value !== undefined && typeof value !== 'string') {
+      return res.status(422).json({ detail: `Поле ${field} должно быть строкой` });
+    }
+  }
+  for (const [field, value] of Object.entries({ email, job_title, phone })) {
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      return res.status(422).json({ detail: `Поле ${field} должно быть строкой или null` });
+    }
+  }
+  if (department_id !== undefined && department_id !== null &&
+      (!Number.isSafeInteger(department_id) || department_id <= 0)) {
+    return res.status(422).json({ detail: 'department_id должен быть положительным целым числом или null' });
+  }
+  if (is_active !== undefined && typeof is_active !== 'boolean') {
+    return res.status(422).json({ detail: 'is_active должен быть boolean' });
+  }
 
-  const nextNum = employee_number !== undefined ? String(employee_number).trim() : emp.employee_number;
-  const nextName = full_name !== undefined ? String(full_name).trim() : emp.full_name;
+  const nextNum = employee_number !== undefined ? employee_number.trim() : emp.employee_number;
+  const nextName = full_name !== undefined ? full_name.trim() : emp.full_name;
   if (!nextNum || !nextName) {
     return res.status(422).json({ detail: 'Табельный номер и ФИО не могут быть пустыми' });
   }
   if (db.employees.some(e => e.id !== emp.id && e.organization_id === user.organization_id && e.employee_number.toLowerCase() === nextNum.toLowerCase())) {
     return res.status(409).json({ detail: 'Сотрудник с таким табельным номером уже существует' });
   }
-  const nextDeptId = department_id !== undefined ? (department_id ? Number(department_id) : null) : emp.department_id;
+  const nextDeptId = department_id !== undefined ? department_id : emp.department_id;
   if (nextDeptId !== null && !db.departments.some(d => d.id === nextDeptId && d.organization_id === user.organization_id)) {
     return res.status(422).json({ detail: 'Подразделение должно принадлежать вашей организации' });
   }
-  const nextEmail = email !== undefined ? (email ? String(email).trim().toLowerCase() : null) : emp.email;
-  const nextJob = job_title !== undefined ? (job_title ? String(job_title).trim() : null) : emp.job_title;
-  const nextPhone = phone !== undefined ? (phone ? String(phone).trim() : null) : emp.phone;
-  const nextActive = is_active !== undefined ? Boolean(is_active) : emp.is_active;
+  const nextEmail = email !== undefined ? (typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null) : emp.email;
+  const nextJob = job_title !== undefined ? (typeof job_title === 'string' && job_title.trim() ? job_title.trim() : null) : emp.job_title;
+  const nextPhone = phone !== undefined ? (typeof phone === 'string' && phone.trim() ? phone.trim() : null) : emp.phone;
+  const nextActive = is_active !== undefined ? is_active : emp.is_active;
 
   const changes: Record<string, { old: unknown; new: unknown }> = {};
   if (nextNum !== emp.employee_number) { changes.employee_number = { old: emp.employee_number, new: nextNum }; emp.employee_number = nextNum; }
