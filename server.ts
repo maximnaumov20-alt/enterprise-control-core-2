@@ -1127,7 +1127,7 @@ app.post('/api/v1/users', authenticate, async (req, res, next) => {
     email: cleanEmail,
     full_name: cleanName,
     password_hash: passwordHash,
-    role,
+    role: role as UserRole,
     is_active: true,
     token_version: 1,
     version: 1,
