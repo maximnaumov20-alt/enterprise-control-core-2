@@ -691,6 +691,51 @@ async function runTests() {
     assert.equal(viewerCreate.status, 201);
     const viewerUser = viewerCreate.json;
 
+    // User creation rejects non-object bodies, unknown keys, and invalid field types without creating records.
+    for (const invalidBody of [
+      null,
+      [],
+      { email: 123, full_name: 'Invalid', password: 'StrongPassword123!', role: 'viewer' },
+      { email: 'bad-name@example.com', full_name: { value: 'Invalid' }, password: 'StrongPassword123!', role: 'viewer' },
+      { email: 'long@example.com', full_name: 'x'.repeat(121), password: 'StrongPassword123!', role: 'viewer' },
+      { email: 'extra@example.com', full_name: 'Extra', password: 'StrongPassword123!', role: 'viewer', is_active: false }
+    ]) {
+      const invalidCreate = await apiJson('/api/v1/users', adminToken, {
+        method: 'POST',
+        body: JSON.stringify(invalidBody)
+      });
+      assert.equal(invalidCreate.status, 422);
+    }
+
+    // User PATCH rejects coercive versions, malformed values, unknown keys, and malformed route IDs without mutation.
+    const userBeforeInvalidPatch = await apiJson('/api/v1/users/' + editorUser.id, adminToken);
+    for (const invalidPatch of [
+      { expected_version: '1', full_name: 'Changed' },
+      { expected_version: 1.5, full_name: 'Changed' },
+      { expected_version: 0, full_name: 'Changed' },
+      { expected_version: userBeforeInvalidPatch.json.version, full_name: { value: 'Changed' } },
+      { expected_version: userBeforeInvalidPatch.json.version, full_name: 'x'.repeat(121) },
+      { expected_version: userBeforeInvalidPatch.json.version, role: ['admin'] },
+      { expected_version: userBeforeInvalidPatch.json.version, is_active: 'false' },
+      { expected_version: userBeforeInvalidPatch.json.version, password: 'UnexpectedPassword123!' }
+    ]) {
+      const invalidPatchRes = await apiJson('/api/v1/users/' + editorUser.id, adminToken, {
+        method: 'PATCH',
+        body: JSON.stringify(invalidPatch)
+      });
+      assert.equal(invalidPatchRes.status, 422);
+    }
+    const malformedUserId = await apiJson('/api/v1/users/' + editorUser.id + 'junk', adminToken, {
+      method: 'PATCH',
+      body: JSON.stringify({ expected_version: userBeforeInvalidPatch.json.version, full_name: 'Changed' })
+    });
+    assert.equal(malformedUserId.status, 422);
+    const unchangedUser = await apiJson('/api/v1/users/' + editorUser.id, adminToken);
+    assert.equal(unchangedUser.json.full_name, userBeforeInvalidPatch.json.full_name);
+    assert.equal(unchangedUser.json.role, userBeforeInvalidPatch.json.role);
+    assert.equal(unchangedUser.json.is_active, userBeforeInvalidPatch.json.is_active);
+    assert.equal(unchangedUser.json.version, userBeforeInvalidPatch.json.version);
+
     const editorLogin1 = await login('editor.test@example.com', 'EditorPassword123!', { 'X-Real-IP': '198.51.100.20' });
     assert.equal(editorLogin1.status, 200);
     const oldEditorToken = editorLogin1.json.access_token as string;
