@@ -1043,7 +1043,55 @@ async function runTests() {
       body: csvForm
     });
     assert.equal(importRes.status, 200);
+
     assert.equal(importRes.json.created, 2);
+
+    // CSV parser preserves commas, escaped quotes and embedded newlines.
+    const complexCsv = [
+      'name,asset_tag,category,manufacturer',
+      '"Workstation, east","TST-CSV-COMPLEX-01",Computer,"ACME ""Labs"""',
+      '"Multiline',
+      'asset name",TST-CSV-COMPLEX-02,Computer,ACME'
+    ].join('\r\n');
+    const complexForm = new FormData();
+    complexForm.append('file', new Blob([complexCsv], { type: 'text/csv' }), 'complex.csv');
+    const complexImport = await apiJson('/api/v1/assets/import', editorToken, {
+      method: 'POST', body: complexForm
+    });
+    assert.equal(complexImport.status, 200);
+    assert.equal(complexImport.json.created, 2);
+    const complexAssets = await apiJson('/api/v1/assets?search=TST-CSV-COMPLEX', editorToken);
+    assert.equal(complexAssets.json.length, 2);
+    assert.equal(complexAssets.json.find((asset: any) => asset.asset_tag === 'TST-CSV-COMPLEX-01').name, 'Workstation, east');
+    assert.equal(complexAssets.json.find((asset: any) => asset.asset_tag === 'TST-CSV-COMPLEX-01').manufacturer, 'ACME "Labs"');
+    assert.equal(complexAssets.json.find((asset: any) => asset.asset_tag === 'TST-CSV-COMPLEX-02').name, 'Multiline\nasset name');
+
+    // Reject malformed quoting, duplicate/unknown headers and mismatched row widths.
+    for (const invalidCsv of [
+      'name,asset_tag\n"unterminated,TST-CSV-BAD-01',
+      'name,name,asset_tag\nfirst,second,TST-CSV-BAD-02',
+      'name,asset_tag,unexpected\nBad,TST-CSV-BAD-03,value',
+      'name,asset_tag\nOnly one cell'
+    ]) {
+      const badForm = new FormData();
+      badForm.append('file', new Blob([invalidCsv], { type: 'text/csv' }), 'invalid.csv');
+      const badImport = await apiJson('/api/v1/assets/import', editorToken, {
+        method: 'POST', body: badForm
+      });
+      assert.equal(badImport.status, 422);
+    }
+
+    const longFieldForm = new FormData();
+    longFieldForm.append('file', new Blob([
+      'name,asset_tag\n' + 'x'.repeat(121) + ',TST-CSV-LONG-01'
+    ], { type: 'text/csv' }), 'long.csv');
+    const longFieldImport = await apiJson('/api/v1/assets/import', editorToken, {
+      method: 'POST', body: longFieldForm
+    });
+    assert.equal(longFieldImport.status, 200);
+    assert.equal(longFieldImport.json.created, 0);
+    assert.equal(longFieldImport.json.errors.length, 1);
+
 
     const exportAssetsRes = await fetch(`${BASE_URL}/api/v1/assets/export`, {
       headers: { Authorization: `Bearer ${viewerToken}` }
