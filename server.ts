@@ -2214,7 +2214,7 @@ app.patch('/api/v1/software-licenses/:id', authenticate, (req, res) => {
     return res.status(422).json({ detail: 'expires_at cannot be earlier than purchased_at' });
   }
 
-  const nextName = name !== undefined ? name.trim() : lic.name;
+  const nextName = name !== undefined ? String(name).trim() : lic.name;
   if (!nextName) {
     return res.status(422).json({ detail: 'Название ПО не может быть пустым' });
   }
