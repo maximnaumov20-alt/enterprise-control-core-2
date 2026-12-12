@@ -37,7 +37,7 @@ ECC — локальная корпоративная платформа адм�
 - [x] Организации, пользователи, роли и tenant scoping.
 - [x] Подразделения и сотрудники.
 - [x] Активы, программные лицензии и заявки на обслуживание.
-- [x] CSV import/export с валидацией и защитой от spreadsheet formula injection.
+- [x] CSV import/export с валидацией и защитой от spreadsheet formula injection; импорт активов использует строгий quote-aware parser, лимиты строк/полей, проверку заголовков и атомарную запись с audit events (PR #33).
 - [x] Базовые audit events.
 - [x] React UI и role-aware controls.
 - [x] Смена пароля и массовый отзыв токенов пользователя через token_version.
