@@ -765,6 +765,25 @@ async function runTests() {
     assert.equal((await apiJson('/api/v1/employees', viewerToken)).status, 403);
     assert.equal((await apiJson('/api/v1/departments', editorToken)).status, 200);
     assert.equal((await apiJson('/api/v1/employees', editorToken)).status, 200);
+
+    const departmentBefore = await apiJson('/api/v1/departments', adminToken);
+    assert.equal(departmentBefore.status, 200);
+    const department = departmentBefore.json[0];
+    assert.ok(department, 'Expected a seeded department for validation tests');
+    for (const invalidField of [
+      { name: 123 },
+      { name: null },
+      { code: false },
+      { code: { value: 'BAD' } }
+    ]) {
+      const invalidUpdate = await apiJson(`/api/v1/departments/${department.id}`, adminToken, {
+        method: 'PATCH',
+        body: JSON.stringify({ expected_version: department.version, ...invalidField })
+      });
+      assert.equal(invalidUpdate.status, 422, 'Department updates must reject non-string fields');
+    }
+    const departmentAfter = await apiJson('/api/v1/departments', adminToken);
+    assert.deepEqual(departmentAfter.json[0], department, 'Rejected department updates must not mutate persisted data');
     assert.equal(
       (await apiJson('/api/v1/assets', viewerToken, {
         method: 'POST',
