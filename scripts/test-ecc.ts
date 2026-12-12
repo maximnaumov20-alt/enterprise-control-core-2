@@ -1064,7 +1064,7 @@ async function runTests() {
     assert.equal(complexAssets.json.length, 2);
     assert.equal(complexAssets.json.find((asset: any) => asset.asset_tag === 'TST-CSV-COMPLEX-01').name, 'Workstation, east');
     assert.equal(complexAssets.json.find((asset: any) => asset.asset_tag === 'TST-CSV-COMPLEX-01').manufacturer, 'ACME "Labs"');
-    assert.equal(complexAssets.json.find((asset: any) => asset.asset_tag === 'TST-CSV-COMPLEX-02').name, 'Multiline\nasset name');
+    assert.equal(complexAssets.json.find((asset: any) => asset.asset_tag === 'TST-CSV-COMPLEX-02').name, 'Multiline\r\nasset name');
 
     // Reject malformed quoting, duplicate/unknown headers and mismatched row widths.
     for (const invalidCsv of [
