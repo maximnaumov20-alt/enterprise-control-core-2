@@ -1564,6 +1564,14 @@ app.post('/api/v1/assets', authenticate, (req, res) => {
   if (!cleanName || !cleanTag || !cleanCategory) {
     return res.status(422).json({ detail: 'Название, инвентарный номер и категория обязательны' });
   }
+  for (const [field, value] of Object.entries({ manufacturer, model, serial_number, assigned_to })) {
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      return res.status(422).json({ detail: `${field} должен быть строкой или null` });
+    }
+  }
+  if (status !== undefined && typeof status !== 'string') {
+    return res.status(422).json({ detail: 'Статус должен быть строкой' });
+  }
   const nextStatus: AssetStatus = status || 'active';
   if (!['active', 'in_repair', 'retired'].includes(nextStatus)) {
     return res.status(422).json({ detail: 'Недопустимый статус оборудования' });
@@ -1852,25 +1860,36 @@ app.patch('/api/v1/assets/:id', authenticate, (req, res) => {
     return res.status(409).json({ detail: 'Конфликт версий записи. Запись была изменена другим пользователем.' });
   }
 
-  if ((name !== undefined && !String(name).trim()) || (category !== undefined && !String(category).trim())) {
-    return res.status(422).json({ detail: 'Название и категория не могут быть пустыми' });
+  const requiredTextFields = { name, asset_tag, category };
+  for (const [field, value] of Object.entries(requiredTextFields)) {
+    if (value !== undefined && (typeof value !== 'string' || !value.trim())) {
+      return res.status(422).json({ detail: `${field} должен быть непустой строкой` });
+    }
   }
-  if (asset_tag !== undefined && db.assets.some(a => a.id !== asset.id && a.organization_id === user.organization_id && a.asset_tag.toLowerCase() === String(asset_tag).trim().toLowerCase())) {
+  for (const [field, value] of Object.entries({ manufacturer, model, serial_number, assigned_to })) {
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      return res.status(422).json({ detail: `${field} должен быть строкой или null` });
+    }
+  }
+  if (status !== undefined && (typeof status !== 'string' || !['active', 'in_repair', 'retired'].includes(status))) {
+    return res.status(422).json({ detail: 'Недопустимый статус оборудования' });
+  }
+  if (asset_tag !== undefined && db.assets.some(a => a.id !== asset.id && a.organization_id === user.organization_id && a.asset_tag.toLowerCase() === asset_tag.trim().toLowerCase())) {
     return res.status(409).json({ detail: 'Оборудование с таким инвентарным номером уже существует' });
   }
 
   const changes: Record<string, { old: unknown; new: unknown }> = {};
-  if (name !== undefined && String(name).trim() !== asset.name) {
-    changes.name = { old: asset.name, new: String(name).trim() };
-    asset.name = String(name).trim();
+  if (name !== undefined && name.trim() !== asset.name) {
+    changes.name = { old: asset.name, new: name.trim() };
+    asset.name = name.trim();
   }
-  if (asset_tag !== undefined && String(asset_tag).trim() !== asset.asset_tag) {
-    changes.asset_tag = { old: asset.asset_tag, new: String(asset_tag).trim() };
-    asset.asset_tag = String(asset_tag).trim();
+  if (asset_tag !== undefined && asset_tag.trim() !== asset.asset_tag) {
+    changes.asset_tag = { old: asset.asset_tag, new: asset_tag.trim() };
+    asset.asset_tag = asset_tag.trim();
   }
-  if (category !== undefined && String(category).trim() !== asset.category) {
-    changes.category = { old: asset.category, new: String(category).trim() };
-    asset.category = String(category).trim();
+  if (category !== undefined && category.trim() !== asset.category) {
+    changes.category = { old: asset.category, new: category.trim() };
+    asset.category = category.trim();
   }
   if (manufacturer !== undefined && manufacturer !== asset.manufacturer) {
     changes.manufacturer = { old: asset.manufacturer, new: manufacturer };
@@ -2195,7 +2214,7 @@ app.patch('/api/v1/software-licenses/:id', authenticate, (req, res) => {
     return res.status(422).json({ detail: 'expires_at cannot be earlier than purchased_at' });
   }
 
-  const nextName = name !== undefined ? String(name).trim() : lic.name;
+  const nextName = name !== undefined ? name.trim() : lic.name;
   if (!nextName) {
     return res.status(422).json({ detail: 'Название ПО не может быть пустым' });
   }
