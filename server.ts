@@ -2238,13 +2238,13 @@ app.patch('/api/v1/software-licenses/:id', authenticate, (req, res) => {
   if (!Number.isSafeInteger(expected_version) || expected_version < 1) {
     return res.status(422).json({ detail: 'expected_version обязателен и должен быть положительным целым числом' });
   }
-  for (const [field, value] of Object.entries({ name, publisher, version, license_reference, notes })) {
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+    return res.status(422).json({ detail: 'Название ПО должно быть непустой строкой' });
+  }
+  for (const [field, value] of Object.entries({ publisher, version, license_reference, notes })) {
     if (value !== undefined && value !== null && typeof value !== 'string') {
       return res.status(422).json({ detail: `${field} должен быть строкой или null` });
     }
-  }
-  if (name !== undefined && !name.trim()) {
-    return res.status(422).json({ detail: 'Название ПО не может быть пустым' });
   }
   if (license_type !== undefined && (typeof license_type !== 'string' || !['subscription', 'perpetual', 'oem', 'site'].includes(license_type))) {
     return res.status(422).json({ detail: 'Недопустимый тип лицензии' });
