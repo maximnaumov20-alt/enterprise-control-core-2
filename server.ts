@@ -1674,93 +1674,176 @@ app.get('/api/v1/assets/export', authenticate, (req, res) => {
 
 const MAX_ASSET_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_ASSET_IMPORT_ROWS = 5000;
+const MAX_ASSET_IMPORT_FIELD_LENGTH = 500;
+const ASSET_IMPORT_HEADERS = new Set([
+  'name', 'asset_tag', 'category', 'manufacturer', 'model',
+  'serial_number', 'assigned_to', 'status'
+]);
+
+function parseAssetImportCsv(content: string): string[][] {
+  const records: string[][] = [];
+  let record: string[] = [];
+  let field = '';
+  let insideQuotes = false;
+  let afterQuote = false;
+
+  const append = (value: string) => {
+    field += value;
+    if (field.length > MAX_ASSET_IMPORT_FIELD_LENGTH) {
+      throw new Error('Поле CSV превышает ' + MAX_ASSET_IMPORT_FIELD_LENGTH + ' символов');
+    }
+  };
+  const finishField = () => {
+    record.push(field.trim());
+    field = '';
+    afterQuote = false;
+  };
+  const finishRecord = () => {
+    finishField();
+    if (record.some(value => value.length > 0)) records.push(record);
+    record = [];
+  };
+
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    if (insideQuotes) {
+      if (ch === '"') {
+        if (content[i + 1] === '"') {
+          append('"');
+          i++;
+        } else {
+          insideQuotes = false;
+          afterQuote = true;
+        }
+      } else {
+        append(ch);
+      }
+      continue;
+    }
+    if (afterQuote) {
+      if (ch === ',') finishField();
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && content[i + 1] === '\n') i++;
+        finishRecord();
+      } else {
+        throw new Error('Недопустимый символ после закрывающей кавычки CSV');
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (field.length !== 0) throw new Error('Кавычка внутри неэкранированного поля CSV');
+      insideQuotes = true;
+    } else if (ch === ',') {
+      finishField();
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && content[i + 1] === '\n') i++;
+      finishRecord();
+    } else {
+      append(ch);
+    }
+  }
+  if (insideQuotes) throw new Error('Незакрытая кавычка в CSV');
+  if (field.length > 0 || record.length > 0 || afterQuote) finishRecord();
+  return records;
+}
 
 app.post('/api/v1/assets/import', authenticate, upload.single('file'), (req, res) => {
   const user = (req as any).user as User;
-  if (user.role === 'viewer') {
-    return res.status(403).json({ detail: 'Недостаточно прав' });
-  }
-
-  if (!req.file || !req.file.buffer) {
-    return res.status(400).json({ detail: 'Файл не загружен' });
-  }
+  if (user.role === 'viewer') return res.status(403).json({ detail: 'Недостаточно прав' });
+  if (!req.file || !req.file.buffer) return res.status(400).json({ detail: 'Файл не загружен' });
   if (req.file.buffer.length > MAX_ASSET_IMPORT_BYTES) {
     return res.status(422).json({ detail: 'Размер CSV-файла превышает 2 МБ' });
   }
 
-  const content = req.file.buffer.toString('utf-8').replace(/^\uFEFF/, '');
-  const lines = content.split(/\r?\n/).filter(line => line.trim().length > 0);
-  if (lines.length < 2) {
-    return res.json({ created: 0, skipped: 0, errors: [] });
-  }
-  if (lines.length - 1 > MAX_ASSET_IMPORT_ROWS) {
-    return res.status(422).json({ detail: `CSV не может содержать более ${MAX_ASSET_IMPORT_ROWS} строк` });
+  let records: string[][];
+  try {
+    const content = new TextDecoder('utf-8', { fatal: true }).decode(req.file.buffer).replace(/^\uFEFF/, '');
+    records = parseAssetImportCsv(content);
+  } catch (error) {
+    return res.status(422).json({
+      detail: error instanceof Error ? error.message : 'CSV содержит некорректные данные'
+    });
   }
 
-  const headers = lines[0].split(',').map(h => h.replace(/^["']|["']$/g, '').trim());
-  let created = 0;
-  let skipped = 0;
+  if (records.length === 0) return res.json({ created: 0, skipped: 0, errors: [] });
+  if (records.length - 1 > MAX_ASSET_IMPORT_ROWS) {
+    return res.status(422).json({ detail: 'CSV не может содержать более ' + MAX_ASSET_IMPORT_ROWS + ' строк' });
+  }
+
+  const headers = records[0].map(header => header.trim());
+  if (headers.some(header => !header || !ASSET_IMPORT_HEADERS.has(header)) ||
+      new Set(headers).size !== headers.length ||
+      !headers.includes('name') || !headers.includes('asset_tag')) {
+    return res.status(422).json({
+      detail: 'CSV содержит неизвестные или повторяющиеся заголовки либо не содержит обязательные name и asset_tag'
+    });
+  }
+
+  if (records.length === 1) return res.json({ created: 0, skipped: 0, errors: [] });
+  if (records.slice(1).some(record => record.length !== headers.length)) {
+    return res.status(422).json({ detail: 'Количество столбцов в одной или нескольких строках не совпадает с заголовками CSV' });
+  }
+
   const errors: { row: number; error: string }[] = [];
+  const pendingAssets: Asset[] = [];
+  const pendingTags = new Set<string>();
+  let skipped = 0;
+  const entitlement = getOrgEntitlements(user.organization_id);
+  const existingTags = new Set(
+    db.assets.filter(asset => asset.organization_id === user.organization_id)
+      .map(asset => asset.asset_tag.toLowerCase())
+  );
+  const fieldLimits: Record<string, number> = {
+    name: 120, asset_tag: 80, category: 80, manufacturer: 120,
+    model: 120, serial_number: 120, assigned_to: 120, status: 20
+  };
 
-  for (let i = 1; i < lines.length; i++) {
-    const rawLine = lines[i];
-    const cells: string[] = [];
-    let insideQuotes = false;
-    let currentCell = '';
-    for (let charIdx = 0; charIdx < rawLine.length; charIdx++) {
-      const ch = rawLine[charIdx];
-      if (ch === '"') {
-        insideQuotes = !insideQuotes;
-      } else if (ch === ',' && !insideQuotes) {
-        cells.push(currentCell.trim());
-        currentCell = '';
-      } else {
-        currentCell += ch;
-      }
+  for (let i = 1; i < records.length; i++) {
+    const cells = records[i];
+    const rowNumber = i + 1;
+    if (cells.length !== headers.length) {
+      errors.push({ row: rowNumber, error: 'Количество столбцов не совпадает с заголовками CSV' });
+      continue;
     }
-    cells.push(currentCell.trim());
 
     const record: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      let val = cells[idx] || '';
-      if (val.startsWith('"') && val.endsWith('"')) {
-        val = val.slice(1, -1).replace(/""/g, '"');
-      }
-      record[h] = val;
-    });
+    headers.forEach((header, index) => { record[header] = cells[index]; });
+    const invalidField = Object.entries(record).find(([key, value]) => value.length > fieldLimits[key]);
+    if (invalidField) {
+      errors.push({ row: rowNumber, error: 'Поле ' + invalidField[0] + ' превышает допустимую длину' });
+      continue;
+    }
 
     const name = (record.name || '').trim();
-    const asset_tag = (record.asset_tag || '').trim();
+    const assetTag = (record.asset_tag || '').trim();
     const category = (record.category || 'Компьютер').trim();
     const rowStatus = (record.status || 'active').trim() as AssetStatus;
-
-    if (!name || !asset_tag) {
-      errors.push({ row: i + 1, error: 'Отсутствует name или asset_tag' });
+    if (!name || !assetTag) {
+      errors.push({ row: rowNumber, error: 'Отсутствует name или asset_tag' });
       continue;
     }
     if (!['active', 'in_repair', 'retired'].includes(rowStatus)) {
-      errors.push({ row: i + 1, error: `Недопустимый статус: ${rowStatus}` });
+      errors.push({ row: rowNumber, error: 'Недопустимый статус: ' + rowStatus });
       continue;
     }
 
-    if (db.assets.some(a => a.organization_id === user.organization_id && a.asset_tag.toLowerCase() === asset_tag.toLowerCase())) {
-      skipped += 1;
+    const normalizedTag = assetTag.toLowerCase();
+    if (existingTags.has(normalizedTag) || pendingTags.has(normalizedTag)) {
+      skipped++;
+      continue;
+    }
+    if (entitlement.limits.max_assets !== null &&
+        entitlement.usage.assets + pendingAssets.length >= entitlement.limits.max_assets) {
+      errors.push({ row: rowNumber, error: 'Превышен лимит активов редакции (' + entitlement.limits.max_assets + ')' });
       continue;
     }
 
-    const impEntitlements = getOrgEntitlements(user.organization_id);
-    if (impEntitlements.limits.max_assets !== null && impEntitlements.usage.assets >= impEntitlements.limits.max_assets) {
-      errors.push({ row: i + 1, error: `Превышен лимит активов редакции (${impEntitlements.limits.max_assets})` });
-      continue;
-    }
-
-    db.counters.asset += 1;
     const now = new Date().toISOString();
-    const newAsset: Asset = {
-      id: db.counters.asset,
+    pendingAssets.push({
+      id: db.counters.asset + pendingAssets.length + 1,
       organization_id: user.organization_id,
       name,
-      asset_tag,
+      asset_tag: assetTag,
       category,
       manufacturer: record.manufacturer?.trim() || null,
       model: record.model?.trim() || null,
@@ -1770,23 +1853,23 @@ app.post('/api/v1/assets/import', authenticate, upload.single('file'), (req, res
       created_at: now,
       updated_at: now,
       version: 1
-    };
-    db.assets.push(newAsset);
-    created += 1;
-
-    logAudit(user.organization_id, user.id, 'asset.imported', 'asset', newAsset.id, {
-      name: newAsset.name,
-      asset_tag: newAsset.asset_tag
     });
+    pendingTags.add(normalizedTag);
   }
 
-  logAudit(user.organization_id, user.id, 'asset.import', 'asset', 'batch', {
-    created,
-    skipped,
-    errors: errors.length
+  // Commit accepted assets and their audit records in one durable database write.
+  db.assets.push(...pendingAssets);
+  db.counters.asset += pendingAssets.length;
+  for (const asset of pendingAssets) {
+    appendAuditEvent(user.organization_id, user.id, 'asset.imported', 'asset', asset.id, {
+      name: asset.name, asset_tag: asset.asset_tag
+    });
+  }
+  appendAuditEvent(user.organization_id, user.id, 'asset.import', 'asset', 'batch', {
+    created: pendingAssets.length, skipped, errors: errors.length
   });
   saveDb();
-  res.json({ created, skipped, errors });
+  res.json({ created: pendingAssets.length, skipped, errors });
 });
 
 app.patch('/api/v1/assets/bulk', authenticate, (req, res) => {
