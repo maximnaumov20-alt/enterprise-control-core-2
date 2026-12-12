@@ -978,6 +978,26 @@ async function runTests() {
     });
     assert.equal(bulkMissing.status, 404);
 
+    // Reject coercive values, unknown fields and mismatched version maps without mutation.
+    for (const invalidPayload of [
+      { asset_ids: [assetA.json.id], versions: { [assetA.json.id]: assetA.json.version }, assigned_to: 123 },
+      { asset_ids: [assetA.json.id], versions: { [assetA.json.id]: assetA.json.version }, assigned_to: {} },
+      { asset_ids: [assetA.json.id], versions: { [assetA.json.id]: assetA.json.version }, status: 'active', unexpected: true },
+      { asset_ids: [assetA.json.id], versions: { [assetA.json.id]: assetA.json.version, 999999: 1 }, status: 'active' },
+      { asset_ids: [assetA.json.id], versions: { [assetA.json.id]: 1.5 }, status: 'active' },
+      { asset_ids: [assetA.json.id], versions: { [assetA.json.id]: assetA.json.version }, assigned_to: 'x'.repeat(121) }
+    ]) {
+      const invalidBulk = await apiJson('/api/v1/assets/bulk', editorToken, {
+        method: 'PATCH',
+        body: JSON.stringify(invalidPayload)
+      });
+      assert.equal(invalidBulk.status, 422);
+    }
+    const assetAfterInvalidBulk = await apiJson(`/api/v1/assets/${assetA.json.id}`, editorToken);
+    assert.equal(assetAfterInvalidBulk.json.status, 'active');
+    assert.equal(assetAfterInvalidBulk.json.version, assetA.json.version);
+    assert.equal(assetAfterInvalidBulk.json.assigned_to, null);
+
     // Valid bulk update
     const bulkOk = await apiJson('/api/v1/assets/bulk', editorToken, {
       method: 'PATCH',
