@@ -68,7 +68,7 @@ trap cleanup EXIT
 
 # Limit the decrypted compressed archive size even if the encrypted input
 # passes its checksum. Bash ulimit uses 512-byte blocks on Linux.
-if ! (ulimit -f "$MAX_ARCHIVE_BLOCKS"; age -d -i "$AGE_IDENTITY_FILE" -o "$WORK/backup.tar.gz" "$BACKUP"); then
+if ! (ulimit -f "$MAX_ARCHIVE_BLOCKS" || exit 1; age -d -i "$AGE_IDENTITY_FILE" -o "$WORK/backup.tar.gz" "$BACKUP"); then
   echo "Backup decryption failed or exceeded ECC_RESTORE_MAX_ARCHIVE_BYTES." >&2
   exit 1
 fi
@@ -85,7 +85,7 @@ if ! timeout --signal=TERM --kill-after=5s "${LIST_TIMEOUT}s" tar --quoting-styl
         exit 1
       }
       entry = $0
-      if (entry ~ /^\\// || entry ~ /(^|\\/)\\.\\.(\\/|$)/) {
+      if (entry ~ /^\// || entry ~ /(^|\/)\.\.(\/|$)/) {
         print "Archive contains an unsafe path." > "/dev/stderr"
         exit 1
       }
