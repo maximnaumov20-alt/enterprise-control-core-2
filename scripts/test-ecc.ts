@@ -601,6 +601,8 @@ async function runTests() {
       AUTH_RATE_LIMIT_MAX: '8',
       AUTH_RATE_LIMIT_WINDOW_SECONDS: '60',
       ECC_BACKUP_RETENTION_COUNT: '2',
+      ECC_TEST_RENAME_FAILURE_MARKER: path.join(tmpDataDir, 'fail-next-db-rename'),
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, '--require', path.resolve(process.cwd(), 'scripts/test-support/fail-db-rename.cjs')].filter(Boolean).join(' '),
       CORS_ORIGINS: 'https://ecc.example.com'
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -1180,6 +1182,24 @@ async function runTests() {
       body: JSON.stringify({ name: 'Must Be Removed By Restore', asset_tag: 'TST-RESTORE-01', category: 'Test' })
     });
     assert.equal(postBackupAsset.status, 201);
+    // Simulate a durable-write failure during restore. The business data and audit event
+    // must both roll back to the exact previously committed database snapshot.
+    const beforeFailedRestore = fs.readFileSync(path.join(tmpDataDir, 'ecc_store.json'), 'utf-8');
+    fs.writeFileSync(path.join(tmpDataDir, 'fail-next-db-rename'), 'fail', { flag: 'wx' });
+    const failedRestore = await apiJson('/api/v1/system/restore', adminToken, {
+      method: 'POST',
+      body: JSON.stringify(backupJson)
+    });
+    assert.equal(failedRestore.status, 500, 'Restore must report persistence failure.');
+    assert.equal(fs.readFileSync(path.join(tmpDataDir, 'ecc_store.json'), 'utf-8'), beforeFailedRestore,
+      'Failed restore must leave the durable database snapshot unchanged.');
+    const afterFailedRestoreAssets = await apiJson('/api/v1/assets', editorToken);
+    assert.equal(afterFailedRestoreAssets.json.some((asset: any) => asset.asset_tag === 'TST-RESTORE-01'), true,
+      'Failed restore must roll back restored business data in memory.');
+    const afterFailedRestoreDb = JSON.parse(fs.readFileSync(path.join(tmpDataDir, 'ecc_store.json'), 'utf-8'));
+    assert.equal(afterFailedRestoreDb.auditEvents.some((event: any) => event.action === 'system.restore'), false,
+      'Failed restore must not leave a restore audit event without the restored data.');
+
     const validRestore = await apiJson('/api/v1/system/restore', adminToken, {
       method: 'POST',
       body: JSON.stringify(backupJson)
