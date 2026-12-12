@@ -784,6 +784,51 @@ async function runTests() {
     }
     const departmentAfter = await apiJson('/api/v1/departments', adminToken);
     assert.deepEqual(departmentAfter.json[0], department, 'Rejected department updates must not mutate persisted data');
+
+    const invalidAssetCreateCases = [
+      { manufacturer: 42 },
+      { model: { value: 'Injected' } },
+      { serial_number: false },
+      { assigned_to: ['user'] },
+      { status: 123 }
+    ];
+    for (const [index, invalidField] of invalidAssetCreateCases.entries()) {
+      const invalidAsset = await apiJson('/api/v1/assets', editorToken, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Invalid asset',
+          asset_tag: `INVALID-ASSET-${index}`,
+          category: 'Компьютер',
+          ...invalidField
+        })
+      });
+      assert.equal(invalidAsset.status, 422, 'Asset creation must reject invalid field types');
+    }
+    const assetCreate = await apiJson('/api/v1/assets', editorToken, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Strict API asset', asset_tag: 'STRICT-ASSET-1', category: 'Компьютер' })
+    });
+    assert.equal(assetCreate.status, 201);
+    const assetBeforeInvalidPatch = assetCreate.json;
+    for (const invalidField of [
+      { name: 123 },
+      { asset_tag: { value: 'BAD' } },
+      { category: false },
+      { manufacturer: 12 },
+      { model: [] },
+      { serial_number: {} },
+      { assigned_to: true },
+      { status: 'unknown' }
+    ]) {
+      const rejected = await apiJson(`/api/v1/assets/${assetBeforeInvalidPatch.id}`, editorToken, {
+        method: 'PATCH',
+        body: JSON.stringify({ expected_version: assetBeforeInvalidPatch.version, ...invalidField })
+      });
+      assert.equal(rejected.status, 422, 'Asset updates must reject invalid field types or values');
+    }
+    const assetAfterInvalidPatch = await apiJson(`/api/v1/assets/${assetBeforeInvalidPatch.id}`, editorToken);
+    assert.deepEqual(assetAfterInvalidPatch.json, assetBeforeInvalidPatch, 'Rejected asset updates must not mutate the asset');
+    console.log('✓ Strict asset create/update validation rejects coercion and preserves records');
     assert.equal(
       (await apiJson('/api/v1/assets', viewerToken, {
         method: 'POST',
