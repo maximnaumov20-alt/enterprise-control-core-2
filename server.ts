@@ -1795,12 +1795,20 @@ app.patch('/api/v1/assets/bulk', authenticate, (req, res) => {
     return res.status(403).json({ detail: 'Недостаточно прав' });
   }
 
-  const { asset_ids, versions, status, assigned_to } = req.body || {};
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    return res.status(422).json({ detail: 'Тело запроса должно быть JSON-объектом' });
+  }
+  const allowedFields = new Set(['asset_ids', 'versions', 'status', 'assigned_to']);
+  if (Object.keys(req.body).some(key => !allowedFields.has(key))) {
+    return res.status(422).json({ detail: 'Запрос содержит неизвестные поля' });
+  }
+
+  const { asset_ids, versions, status, assigned_to } = req.body;
   if (!Array.isArray(asset_ids) || asset_ids.length === 0 || asset_ids.length > 100) {
     return res.status(422).json({ detail: 'Укажите от 1 до 100 уникальных идентификаторов активов' });
   }
   const uniqueIds = Array.from(new Set(asset_ids));
-  if (uniqueIds.length !== asset_ids.length || uniqueIds.some(id => !Number.isInteger(id) || id <= 0)) {
+  if (uniqueIds.length !== asset_ids.length || uniqueIds.some(id => !Number.isSafeInteger(id) || id <= 0)) {
     return res.status(422).json({ detail: 'asset_ids должен содержать уникальные положительные целые числа' });
   }
   if (!versions || typeof versions !== 'object' || Array.isArray(versions)) {
@@ -1809,8 +1817,12 @@ app.patch('/api/v1/assets/bulk', authenticate, (req, res) => {
   if (status === undefined && assigned_to === undefined) {
     return res.status(422).json({ detail: 'Укажите status или assigned_to для массового обновления' });
   }
-  if (status !== undefined && !['active', 'in_repair', 'retired'].includes(status)) {
+  if (status !== undefined && (typeof status !== 'string' || !['active', 'in_repair', 'retired'].includes(status))) {
     return res.status(422).json({ detail: 'Недопустимый статус оборудования' });
+  }
+  if (assigned_to !== undefined && assigned_to !== null &&
+      (typeof assigned_to !== 'string' || assigned_to.length > 120)) {
+    return res.status(422).json({ detail: 'assigned_to должен быть строкой не длиннее 120 символов или null' });
   }
 
   const targetAssets: Asset[] = [];
@@ -1822,16 +1834,24 @@ app.patch('/api/v1/assets/bulk', authenticate, (req, res) => {
     targetAssets.push(asset);
   }
 
+  const expectedVersionKeys = Object.keys(versions);
+  if (expectedVersionKeys.length !== uniqueIds.length ||
+      expectedVersionKeys.some(key => !uniqueIds.some(id => String(id) === key))) {
+    return res.status(422).json({ detail: 'versions должен содержать версии только выбранных активов' });
+  }
   for (const asset of targetAssets) {
-    const expected = versions[asset.id] ?? versions[String(asset.id)];
-    if (typeof expected !== 'number' || expected !== asset.version) {
+    const expected = versions[String(asset.id)];
+    if (!Number.isSafeInteger(expected) || expected <= 0) {
+      return res.status(422).json({ detail: 'Каждая версия должна быть положительным целым числом' });
+    }
+    if (expected !== asset.version) {
       return res.status(409).json({ detail: 'Один или несколько активов были изменены. Обновите список и повторите.' });
     }
   }
 
   const nextAssignedTo = assigned_to === undefined
     ? undefined
-    : (assigned_to === null ? null : (String(assigned_to).trim() || null));
+    : (assigned_to === null ? null : (assigned_to.trim() || null));
 
   let updatedCount = 0;
   for (const asset of targetAssets) {
