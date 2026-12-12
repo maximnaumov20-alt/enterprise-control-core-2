@@ -2189,7 +2189,7 @@ app.post('/api/v1/software-licenses', authenticate, (req, res) => {
     name: name.trim(),
     publisher: publisher ? publisher.trim() : null,
     version: version ? version.trim() : null,
-    license_type,
+    license_type: license_type as SoftwareLicenseType,
     license_reference: license_reference ? license_reference.trim() : null,
     seats_total,
     seats_used: seats_used || 0,
