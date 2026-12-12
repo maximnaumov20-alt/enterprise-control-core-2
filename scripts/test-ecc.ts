@@ -999,6 +999,37 @@ async function runTests() {
     assert.ok(auditCsvText.startsWith('id,created_at'), 'Audit CSV header mismatch');
     console.log('✓ 8. CSV import, spreadsheet formula neutralization & audit CSV export');
 
+    // Strict maintenance request input validation: reject coercion and invalid enums before mutation.
+    for (const invalidBody of [
+      { asset_id: String(assetA.json.id), title: 'Bad asset id', description: 'Should reject string id' },
+      { asset_id: assetA.json.id, title: 'Bad priority', description: 'Should reject priority', priority: 'critical' },
+      { asset_id: assetA.json.id, title: 123, description: 'Should reject non-string title' }
+    ]) {
+      const invalid = await apiJson('/api/v1/maintenance-requests', editorToken, {
+        method: 'POST', body: JSON.stringify(invalidBody)
+      });
+      assert.equal(invalid.status, 422);
+    }
+    const validationMaint = await apiJson('/api/v1/maintenance-requests', editorToken, {
+      method: 'POST',
+      body: JSON.stringify({ asset_id: assetA.json.id, title: 'Validation baseline', description: 'Must remain unchanged' })
+    });
+    assert.equal(validationMaint.status, 201);
+    for (const invalidPatch of [
+      { expected_version: validationMaint.json.version, title: 123 },
+      { expected_version: validationMaint.json.version, priority: 'critical' },
+      { expected_version: validationMaint.json.version, status: 'pending' },
+      { expected_version: validationMaint.json.version, assigned_to_user_id: '1' }
+    ]) {
+      const invalid = await apiJson(`/api/v1/maintenance-requests/${validationMaint.json.id}`, editorToken, {
+        method: 'PATCH', body: JSON.stringify(invalidPatch)
+      });
+      assert.equal(invalid.status, 422);
+    }
+    const afterMaintValidation = await apiJson(`/api/v1/maintenance-requests/${validationMaint.json.id}`, editorToken);
+    assert.deepEqual(afterMaintValidation.json, validationMaint.json, 'Rejected maintenance updates must not mutate the record.');
+    await apiJson(`/api/v1/maintenance-requests/${validationMaint.json.id}`, editorToken, { method: 'DELETE' });
+
     // 9. Maintenance privacy for viewer, priority/status updates, and asset delete protection (409)
     const adminMaint = await apiJson('/api/v1/maintenance-requests', adminToken, {
       method: 'POST',
@@ -1045,6 +1076,38 @@ async function runTests() {
     assert.equal((await apiJson(`/api/v1/maintenance-requests/${adminMaint.json.id}`, editorToken, { method: 'DELETE' })).status, 204);
     assert.equal((await apiJson(`/api/v1/assets/${assetA.json.id}`, editorToken, { method: 'DELETE' })).status, 204);
     console.log('✓ 9. Maintenance viewer isolation, priority/status workflow & 409 delete guard');
+
+    // Strict software license field validation for create/update endpoints.
+    for (const invalidBody of [
+      { name: 123, license_type: 'subscription', seats_total: 5 },
+      { name: 'Bad type', license_type: 'unknown', seats_total: 5 },
+      { name: 'Bad seats', license_type: 'subscription', seats_total: '5' },
+      { name: 'Bad publisher', license_type: 'subscription', seats_total: 5, publisher: false },
+      { name: 'Bad status', license_type: 'subscription', seats_total: 5, status: 'enabled' },
+      { name: 'Bad date', license_type: 'subscription', seats_total: 5, purchased_at: 'yesterday' }
+    ]) {
+      const invalid = await apiJson('/api/v1/software-licenses', editorToken, {
+        method: 'POST', body: JSON.stringify(invalidBody)
+      });
+      assert.equal(invalid.status, 422);
+    }
+    const licenseBeforeInvalidPatch = await apiJson('/api/v1/software-licenses/1', editorToken);
+    assert.equal(licenseBeforeInvalidPatch.status, 200);
+    for (const invalidPatch of [
+      { expected_version: licenseBeforeInvalidPatch.json.record_version, seats_total: '99' },
+      { expected_version: licenseBeforeInvalidPatch.json.record_version, name: {} },
+      { expected_version: licenseBeforeInvalidPatch.json.record_version, license_type: 'trial' },
+      { expected_version: licenseBeforeInvalidPatch.json.record_version, status: 'enabled' },
+      { expected_version: licenseBeforeInvalidPatch.json.record_version, notes: false }
+    ]) {
+      const invalid = await apiJson('/api/v1/software-licenses/1', editorToken, {
+        method: 'PATCH', body: JSON.stringify(invalidPatch)
+      });
+      assert.equal(invalid.status, 422);
+    }
+    const licenseAfterInvalidPatch = await apiJson('/api/v1/software-licenses/1', editorToken);
+    assert.deepEqual(licenseAfterInvalidPatch.json, licenseBeforeInvalidPatch.json,
+      'Rejected software license updates must not mutate the record.');
 
     // 10. Software license validation & search filter
     const badSeats = await apiJson('/api/v1/software-licenses', editorToken, {

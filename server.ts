@@ -1977,12 +1977,15 @@ app.get('/api/v1/maintenance-requests', authenticate, (req, res) => {
 
 app.post('/api/v1/maintenance-requests', authenticate, (req, res) => {
   const user = (req as any).user as User;
-  const { asset_id, title, description, priority } = req.body;
-  const parsedAssetId = parseInt(asset_id, 10);
+  const { asset_id, title, description, priority } = req.body || {};
+  const parsedAssetId = asset_id;
   const cleanTitle = typeof title === 'string' ? title.trim() : '';
   const cleanDescription = typeof description === 'string' ? description.trim() : '';
-  if (!parsedAssetId || !cleanTitle || !cleanDescription) {
-    return res.status(422).json({ detail: 'Укажите оборудование, тему и описание заявки' });
+  if (!Number.isSafeInteger(parsedAssetId) || parsedAssetId <= 0 || !cleanTitle || !cleanDescription) {
+    return res.status(422).json({ detail: 'Укажите корректный идентификатор оборудования, тему и описание заявки' });
+  }
+  if (priority !== undefined && (typeof priority !== 'string' || !['low', 'normal', 'high', 'urgent'].includes(priority))) {
+    return res.status(422).json({ detail: 'Недопустимый приоритет заявки' });
   }
   const targetAsset = db.assets.find(a => a.id === parsedAssetId && a.organization_id === user.organization_id);
   if (!targetAsset) {
@@ -2038,9 +2041,25 @@ app.patch('/api/v1/maintenance-requests/:id', authenticate, (req, res) => {
     return res.status(404).json({ detail: 'Заявка не найдена' });
   }
 
-  const { expected_version, title, description, priority, status, assigned_to_user_id } = req.body;
-  if (typeof expected_version !== 'number') {
-    return res.status(422).json({ detail: 'expected_version обязателен' });
+  const { expected_version, title, description, priority, status, assigned_to_user_id } = req.body || {};
+  if (!Number.isSafeInteger(expected_version) || expected_version < 1) {
+    return res.status(422).json({ detail: 'expected_version обязателен и должен быть положительным целым числом' });
+  }
+  if (title !== undefined && (typeof title !== 'string' || !title.trim())) {
+    return res.status(422).json({ detail: 'Тема заявки должна быть непустой строкой' });
+  }
+  if (description !== undefined && (typeof description !== 'string' || !description.trim())) {
+    return res.status(422).json({ detail: 'Описание заявки должно быть непустой строкой' });
+  }
+  if (priority !== undefined && (typeof priority !== 'string' || !['low', 'normal', 'high', 'urgent'].includes(priority))) {
+    return res.status(422).json({ detail: 'Недопустимый приоритет заявки' });
+  }
+  if (status !== undefined && (typeof status !== 'string' || !['open', 'in_progress', 'resolved', 'cancelled'].includes(status))) {
+    return res.status(422).json({ detail: 'Недопустимый статус заявки' });
+  }
+  if (assigned_to_user_id !== undefined && assigned_to_user_id !== null &&
+      (!Number.isSafeInteger(assigned_to_user_id) || assigned_to_user_id <= 0)) {
+    return res.status(422).json({ detail: 'assigned_to_user_id должен быть положительным целым числом или null' });
   }
   if (item.version !== expected_version) {
     return res.status(409).json({ detail: 'Конфликт версий заявки' });
@@ -2048,7 +2067,7 @@ app.patch('/api/v1/maintenance-requests/:id', authenticate, (req, res) => {
 
   const changes: Record<string, { old: unknown; new: unknown }> = {};
   if (title !== undefined) {
-    const cleanTitle = String(title).trim();
+    const cleanTitle = title.trim();
     if (!cleanTitle) return res.status(422).json({ detail: 'Тема заявки не может быть пустой' });
     if (cleanTitle !== item.title) {
       changes.title = { old: item.title, new: cleanTitle };
@@ -2056,7 +2075,7 @@ app.patch('/api/v1/maintenance-requests/:id', authenticate, (req, res) => {
     }
   }
   if (description !== undefined) {
-    const cleanDesc = String(description).trim();
+    const cleanDesc = description.trim();
     if (!cleanDesc) return res.status(422).json({ detail: 'Описание заявки не может быть пустым' });
     if (cleanDesc !== item.description) {
       changes.description = { old: item.description, new: cleanDesc };
@@ -2077,7 +2096,7 @@ app.patch('/api/v1/maintenance-requests/:id', authenticate, (req, res) => {
     }
   }
   if (assigned_to_user_id !== undefined) {
-    const nextAssignee = assigned_to_user_id ? parseInt(assigned_to_user_id, 10) : null;
+    const nextAssignee = assigned_to_user_id;
     if (nextAssignee !== null) {
       const targetTech = db.users.find(u => u.id === nextAssignee && u.organization_id === user.organization_id && u.is_active);
       if (!targetTech) {
@@ -2123,9 +2142,29 @@ app.post('/api/v1/software-licenses', authenticate, (req, res) => {
   if (user.role === 'viewer') {
     return res.status(403).json({ detail: 'Недостаточно прав' });
   }
-  const { name, publisher, version, license_type, license_reference, seats_total, seats_used, purchased_at, expires_at, status, notes } = req.body;
-  if (!name || !license_type || typeof seats_total !== 'number') {
-    return res.status(400).json({ detail: 'Название, тип лицензии и количество мест обязательны' });
+  const { name, publisher, version, license_type, license_reference, seats_total, seats_used, purchased_at, expires_at, status, notes } = req.body || {};
+  const optionalTextFields = { publisher, version, license_reference, notes };
+  if (typeof name !== 'string' || !name.trim() ||
+      typeof license_type !== 'string' || !['subscription', 'perpetual', 'oem', 'site'].includes(license_type) ||
+      !Number.isSafeInteger(seats_total) || seats_total < 1) {
+    return res.status(422).json({ detail: 'Название, допустимый тип лицензии и положительное целое количество мест обязательны' });
+  }
+  for (const [field, value] of Object.entries(optionalTextFields)) {
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      return res.status(422).json({ detail: `${field} должен быть строкой или null` });
+    }
+  }
+  if (seats_used !== undefined && (!Number.isSafeInteger(seats_used) || seats_used < 0 || seats_used > seats_total)) {
+    return res.status(422).json({ detail: 'Некорректное количество использованных мест' });
+  }
+  for (const [field, value] of Object.entries({ purchased_at, expires_at })) {
+    if (value !== undefined && value !== null &&
+        (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) {
+      return res.status(422).json({ detail: `${field} должен быть датой в формате YYYY-MM-DD или null` });
+    }
+  }
+  if (status !== undefined && (typeof status !== 'string' || !['active', 'suspended', 'retired'].includes(status))) {
+    return res.status(422).json({ detail: 'Недопустимый статус лицензии' });
   }
 
   if (seats_total < 1 || (seats_used !== undefined && (seats_used < 0 || seats_used > seats_total))) {
@@ -2150,7 +2189,7 @@ app.post('/api/v1/software-licenses', authenticate, (req, res) => {
     name: name.trim(),
     publisher: publisher ? publisher.trim() : null,
     version: version ? version.trim() : null,
-    license_type,
+    license_type: license_type as SoftwareLicenseType,
     license_reference: license_reference ? license_reference.trim() : null,
     seats_total,
     seats_used: seats_used || 0,
@@ -2195,16 +2234,41 @@ app.patch('/api/v1/software-licenses/:id', authenticate, (req, res) => {
     return res.status(404).json({ detail: 'Лицензия не найдена' });
   }
 
-  const { expected_version, name, publisher, version, license_type, license_reference, seats_total, seats_used, purchased_at, expires_at, status, notes } = req.body;
-  if (typeof expected_version !== 'number') {
-    return res.status(422).json({ detail: 'expected_version обязателен' });
+  const { expected_version, name, publisher, version, license_type, license_reference, seats_total, seats_used, purchased_at, expires_at, status, notes } = req.body || {};
+  if (!Number.isSafeInteger(expected_version) || expected_version < 1) {
+    return res.status(422).json({ detail: 'expected_version обязателен и должен быть положительным целым числом' });
+  }
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+    return res.status(422).json({ detail: 'Название ПО должно быть непустой строкой' });
+  }
+  for (const [field, value] of Object.entries({ publisher, version, license_reference, notes })) {
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      return res.status(422).json({ detail: `${field} должен быть строкой или null` });
+    }
+  }
+  if (license_type !== undefined && (typeof license_type !== 'string' || !['subscription', 'perpetual', 'oem', 'site'].includes(license_type))) {
+    return res.status(422).json({ detail: 'Недопустимый тип лицензии' });
+  }
+  if (status !== undefined && (typeof status !== 'string' || !['active', 'suspended', 'retired'].includes(status))) {
+    return res.status(422).json({ detail: 'Недопустимый статус лицензии' });
+  }
+  for (const [field, value] of Object.entries({ seats_total, seats_used })) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < (field === 'seats_total' ? 1 : 0))) {
+      return res.status(422).json({ detail: `${field} должен быть допустимым целым числом` });
+    }
+  }
+  for (const [field, value] of Object.entries({ purchased_at, expires_at })) {
+    if (value !== undefined && value !== null &&
+        (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) {
+      return res.status(422).json({ detail: `${field} должен быть датой в формате YYYY-MM-DD или null` });
+    }
   }
   if (lic.record_version !== expected_version) {
     return res.status(409).json({ detail: 'Конфликт версий записи' });
   }
 
-  const newSeatsTotal = seats_total !== undefined ? Number(seats_total) : lic.seats_total;
-  const newSeatsUsed = seats_used !== undefined ? Number(seats_used) : lic.seats_used;
+  const newSeatsTotal = seats_total !== undefined ? seats_total : lic.seats_total;
+  const newSeatsUsed = seats_used !== undefined ? seats_used : lic.seats_used;
   if (newSeatsTotal < 1 || newSeatsUsed < 0 || newSeatsUsed > newSeatsTotal) {
     return res.status(422).json({ detail: 'Seats used cannot exceed total seats (seats_used <= seats_total)' });
   }
@@ -2214,16 +2278,16 @@ app.patch('/api/v1/software-licenses/:id', authenticate, (req, res) => {
     return res.status(422).json({ detail: 'expires_at cannot be earlier than purchased_at' });
   }
 
-  const nextName = name !== undefined ? String(name).trim() : lic.name;
+  const nextName = name !== undefined ? name.trim() : lic.name;
   if (!nextName) {
     return res.status(422).json({ detail: 'Название ПО не может быть пустым' });
   }
-  const nextPublisher = publisher !== undefined ? (publisher ? String(publisher).trim() : null) : lic.publisher;
-  const nextVersion = version !== undefined ? (version ? String(version).trim() : null) : lic.version;
-  const nextType = license_type !== undefined ? license_type : lic.license_type;
-  const nextRef = license_reference !== undefined ? (license_reference ? String(license_reference).trim() : null) : lic.license_reference;
+  const nextPublisher = publisher !== undefined ? (publisher ? publisher.trim() : null) : lic.publisher;
+  const nextVersion = version !== undefined ? (version ? version.trim() : null) : lic.version;
+  const nextType: SoftwareLicenseType = license_type !== undefined ? license_type as SoftwareLicenseType : lic.license_type;
+  const nextRef = license_reference !== undefined ? (license_reference ? license_reference.trim() : null) : lic.license_reference;
   const nextStatus = status !== undefined ? status : lic.status;
-  const nextNotes = notes !== undefined ? (notes ? String(notes).trim() : null) : lic.notes;
+  const nextNotes = notes !== undefined ? (notes ? notes.trim() : null) : lic.notes;
 
   const changes: Record<string, { old: unknown; new: unknown }> = {};
   if (nextName !== lic.name) { changes.name = { old: lic.name, new: nextName }; lic.name = nextName; }
