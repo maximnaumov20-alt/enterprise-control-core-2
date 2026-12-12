@@ -785,14 +785,14 @@ function saveDb(): void {
   }
 }
 
-function logAudit(
+function appendAuditEvent(
   organizationId: number,
   actorUserId: number | null,
   action: string,
   entityType: string,
   entityId: string | number,
   details: Record<string, unknown> = {}
-) {
+): AuditEvent {
   db.counters.audit += 1;
   const event: AuditEvent = {
     id: db.counters.audit,
@@ -805,6 +805,18 @@ function logAudit(
     created_at: new Date().toISOString()
   };
   db.auditEvents.unshift(event);
+  return event;
+}
+
+function logAudit(
+  organizationId: number,
+  actorUserId: number | null,
+  action: string,
+  entityType: string,
+  entityId: string | number,
+  details: Record<string, unknown> = {}
+) {
+  const event = appendAuditEvent(organizationId, actorUserId, action, entityType, entityId, details);
   saveDb();
   return event;
 }
@@ -2667,12 +2679,13 @@ app.post('/api/v1/system/restore', authenticate, upload.single('file'), (req, re
     db.counters.recoveryDrill = Math.max(db.counters.recoveryDrill || 0, ...db.recoveryDrills.map(r => r.id), 0);
   }
 
-  saveDb();
-  logAudit(orgId, user.id, 'system.restore', 'system', orgId, {
+  // Persist restored business data and its mandatory audit event in one atomic snapshot.
+  appendAuditEvent(orgId, user.id, 'system.restore', 'system', orgId, {
     restored_at: new Date().toISOString(),
     checksum_status: verification.checksum_status,
     sha256: verification.sha256_digest
   });
+  saveDb();
 
   res.json({ status: 'ok', detail: 'Данные успешно восстановлены из резервной копии', verification });
 });
