@@ -2667,7 +2667,9 @@ app.post('/api/v1/system/restore', authenticate, upload.single('file'), (req, re
     db.counters.recoveryDrill = Math.max(db.counters.recoveryDrill || 0, ...db.recoveryDrills.map(r => r.id), 0);
   }
 
-  saveDb();
+  // Persist restored tenant data and its mandatory audit event in one atomic snapshot.
+  // logAudit() performs the single saveDb(); a persistence failure restores the last
+  // committed in-memory snapshot, so neither the restore nor its audit event is partial.
   logAudit(orgId, user.id, 'system.restore', 'system', orgId, {
     restored_at: new Date().toISOString(),
     checksum_status: verification.checksum_status,
