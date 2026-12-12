@@ -1282,8 +1282,14 @@ app.patch('/api/v1/departments/:id', authenticate, (req, res) => {
     return res.status(409).json({ detail: 'Конфликт версий записи' });
   }
 
-  const nextName = name !== undefined ? String(name).trim() : dept.name;
-  const nextCode = code !== undefined ? String(code).trim().toUpperCase() : dept.code;
+  if (name !== undefined && typeof name !== 'string') {
+    return res.status(422).json({ detail: 'Название должно быть строкой' });
+  }
+  if (code !== undefined && typeof code !== 'string') {
+    return res.status(422).json({ detail: 'Код должен быть строкой' });
+  }
+  const nextName = name !== undefined ? name.trim() : dept.name;
+  const nextCode = code !== undefined ? code.trim().toUpperCase() : dept.code;
   if (!nextName || !nextCode) {
     return res.status(422).json({ detail: 'Название и код не могут быть пустыми' });
   }
