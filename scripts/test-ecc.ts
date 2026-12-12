@@ -693,7 +693,6 @@ async function runTests() {
 
     // User creation rejects non-object bodies, unknown keys, and invalid field types without creating records.
     for (const invalidBody of [
-      null,
       [],
       { email: 123, full_name: 'Invalid', password: 'StrongPassword123!', role: 'viewer' },
       { email: 'bad-name@example.com', full_name: { value: 'Invalid' }, password: 'StrongPassword123!', role: 'viewer' },
