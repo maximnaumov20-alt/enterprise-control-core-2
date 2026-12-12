@@ -2284,7 +2284,7 @@ app.patch('/api/v1/software-licenses/:id', authenticate, (req, res) => {
   }
   const nextPublisher = publisher !== undefined ? (publisher ? publisher.trim() : null) : lic.publisher;
   const nextVersion = version !== undefined ? (version ? version.trim() : null) : lic.version;
-  const nextType = license_type !== undefined ? license_type : lic.license_type;
+  const nextType: SoftwareLicenseType = license_type !== undefined ? license_type as SoftwareLicenseType : lic.license_type;
   const nextRef = license_reference !== undefined ? (license_reference ? license_reference.trim() : null) : lic.license_reference;
   const nextStatus = status !== undefined ? status : lic.status;
   const nextNotes = notes !== undefined ? (notes ? notes.trim() : null) : lic.notes;
