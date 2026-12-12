@@ -821,6 +821,12 @@ function logAudit(
   return event;
 }
 
+function parseStrictPositivePathId(value: string): number | null {
+  if (!/^[1-9]\d*$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
 // --- AUTH & TOKENS ---
 
 
@@ -1356,7 +1362,8 @@ app.delete('/api/v1/departments/:id', authenticate, (req, res) => {
   if (user.role !== 'admin') {
     return res.status(403).json({ detail: 'Только администратор может удалять подразделения' });
   }
-  const deptId = parseInt(req.params.id, 10);
+  const deptId = parseStrictPositivePathId(req.params.id);
+  if (deptId === null) return res.status(422).json({ detail: 'Некорректный идентификатор подразделения' });
   const index = db.departments.findIndex(d => d.id === deptId && d.organization_id === user.organization_id);
   if (index === -1) {
     return res.status(404).json({ detail: 'Подразделение не найдено' });
@@ -1366,11 +1373,10 @@ app.delete('/api/v1/departments/:id', authenticate, (req, res) => {
     return res.status(409).json({ detail: 'Нельзя удалить подразделение, в котором числятся сотрудники' });
   }
   const [deleted] = db.departments.splice(index, 1);
-  saveDb();
-
-  logAudit(user.organization_id, user.id, 'department.delete', 'department', deleted.id, {
+  appendAuditEvent(user.organization_id, user.id, 'department.delete', 'department', deleted.id, {
     name: deleted.name
   });
+  saveDb();
 
   res.status(204).end();
 });
@@ -1537,17 +1543,17 @@ app.delete('/api/v1/employees/:id', authenticate, (req, res) => {
   if (user.role !== 'admin') {
     return res.status(403).json({ detail: 'Только администратор может удалять сотрудников' });
   }
-  const empId = parseInt(req.params.id, 10);
+  const empId = parseStrictPositivePathId(req.params.id);
+  if (empId === null) return res.status(422).json({ detail: 'Некорректный идентификатор сотрудника' });
   const index = db.employees.findIndex(e => e.id === empId && e.organization_id === user.organization_id);
   if (index === -1) {
     return res.status(404).json({ detail: 'Сотрудник не найден' });
   }
   const [deleted] = db.employees.splice(index, 1);
-  saveDb();
-
-  logAudit(user.organization_id, user.id, 'employee.delete', 'employee', deleted.id, {
+  appendAuditEvent(user.organization_id, user.id, 'employee.delete', 'employee', deleted.id, {
     full_name: deleted.full_name
   });
+  saveDb();
 
   res.status(204).end();
 });
@@ -2080,7 +2086,8 @@ app.delete('/api/v1/assets/:id', authenticate, (req, res) => {
   if (user.role === 'viewer') {
     return res.status(403).json({ detail: 'Недостаточно прав для удаления оборудования' });
   }
-  const assetId = parseInt(req.params.id, 10);
+  const assetId = parseStrictPositivePathId(req.params.id);
+  if (assetId === null) return res.status(422).json({ detail: 'Некорректный идентификатор оборудования' });
   const index = db.assets.findIndex(a => a.id === assetId && a.organization_id === user.organization_id);
   if (index === -1) {
     return res.status(404).json({ detail: 'Оборудование не найдено' });
@@ -2090,12 +2097,11 @@ app.delete('/api/v1/assets/:id', authenticate, (req, res) => {
     return res.status(409).json({ detail: 'Asset is referenced by maintenance requests and cannot be deleted' });
   }
   const [deleted] = db.assets.splice(index, 1);
-  saveDb();
-
-  logAudit(user.organization_id, user.id, 'asset.deleted', 'asset', deleted.id, {
+  appendAuditEvent(user.organization_id, user.id, 'asset.deleted', 'asset', deleted.id, {
     name: deleted.name,
     asset_tag: deleted.asset_tag
   });
+  saveDb();
 
   res.status(204).end();
 });
@@ -2455,24 +2461,25 @@ app.delete('/api/v1/software-licenses/:id', authenticate, (req, res) => {
   if (user.role === 'viewer') {
     return res.status(403).json({ detail: 'Недостаточно прав для удаления лицензий' });
   }
-  const licId = parseInt(req.params.id, 10);
+  const licId = parseStrictPositivePathId(req.params.id);
+  if (licId === null) return res.status(422).json({ detail: 'Некорректный идентификатор лицензии' });
   const index = db.softwareLicenses.findIndex(s => s.id === licId && s.organization_id === user.organization_id);
   if (index === -1) {
     return res.status(404).json({ detail: 'Лицензия не найдена' });
   }
   const [deleted] = db.softwareLicenses.splice(index, 1);
-  saveDb();
-
-  logAudit(user.organization_id, user.id, 'software.deleted', 'software_license', deleted.id, {
+  appendAuditEvent(user.organization_id, user.id, 'software.deleted', 'software_license', deleted.id, {
     name: deleted.name
   });
+  saveDb();
 
   res.status(204).end();
 });
 
 app.delete('/api/v1/maintenance-requests/:id', authenticate, (req, res) => {
   const user = (req as any).user as User;
-  const reqId = parseInt(req.params.id, 10);
+  const reqId = parseStrictPositivePathId(req.params.id);
+  if (reqId === null) return res.status(422).json({ detail: 'Некорректный идентификатор заявки' });
   const index = db.maintenanceRequests.findIndex(m => m.id === reqId && m.organization_id === user.organization_id);
   if (index === -1) {
     return res.status(404).json({ detail: 'Заявка не найдена' });
@@ -2483,11 +2490,10 @@ app.delete('/api/v1/maintenance-requests/:id', authenticate, (req, res) => {
   }
 
   const [deleted] = db.maintenanceRequests.splice(index, 1);
-  saveDb();
-
-  logAudit(user.organization_id, user.id, 'maintenance.deleted', 'maintenance_request', deleted.id, {
+  appendAuditEvent(user.organization_id, user.id, 'maintenance.deleted', 'maintenance_request', deleted.id, {
     title: deleted.title
   });
+  saveDb();
 
   res.status(204).end();
 });

@@ -1545,7 +1545,128 @@ async function runTests() {
     assert.equal((await apiJson('/api/v1/enterprise/sla-report', adminToken)).status, 403);
     console.log('✓ 14. Commercial edition boundaries, offline ECC1 activation, quotas, SLA report & sanitized support bundle');
 
-    console.log('\nALL ECC INTEGRATION & SECURITY PARITY TESTS PASSED (14/14 SUITES)!');
+    // Strict DELETE route IDs reject parseInt prefixes, fractions, zero and unsafe integers.
+    const deleteCases = [
+      '/api/v1/departments',
+      '/api/v1/employees',
+      '/api/v1/assets',
+      '/api/v1/software-licenses',
+      '/api/v1/maintenance-requests'
+    ];
+    for (const route of deleteCases) {
+      for (const invalidId of ['123abc', '1.5', '0', '9007199254740992']) {
+        const rejected = await apiJson(`${route}/${invalidId}`, adminToken, { method: 'DELETE' });
+        assert.equal(rejected.status, 422, `DELETE ${route} must reject invalid ID ${invalidId}`);
+      }
+    }
+
+    const deleteDepartment = await apiJson('/api/v1/departments', adminToken, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Atomic Delete Department', code: 'DEL-ATOMIC-01' })
+    });
+    assert.equal(deleteDepartment.status, 201);
+    const deleteEmployee = await apiJson('/api/v1/employees', adminToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        employee_number: 'DEL-ATOMIC-001',
+        full_name: 'Atomic Delete Employee',
+        department_id: deleteDepartment.json.id
+      })
+    });
+    assert.equal(deleteEmployee.status, 201);
+    const deleteMaintenance = await apiJson('/api/v1/maintenance-requests', adminToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        asset_id: withinQuotaAsset.json.id,
+        title: 'Atomic Delete Maintenance',
+        description: 'Verify delete and audit are committed together'
+      })
+    });
+    assert.equal(deleteMaintenance.status, 201);
+    const deleteLicense = await apiJson('/api/v1/software-licenses', editorToken, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Atomic Delete License', license_type: 'subscription', seats_total: 10 })
+    });
+    assert.equal(deleteLicense.status, 201);
+
+    const dbFile = path.join(tmpDataDir, 'ecc_store.json');
+    const renameFailureMarker = path.join(tmpDataDir, 'fail-next-db-rename');
+    async function verifyAtomicDelete(config: {
+      route: string;
+      listRoute: string;
+      collection: string;
+      id: number;
+      entityType: string;
+      action: string;
+    }) {
+      fs.writeFileSync(renameFailureMarker, 'inject one persistence failure');
+      const failed = await apiJson(config.route, adminToken, { method: 'DELETE' });
+      assert.equal(failed.status, 500, `${config.action} must report persistence failure`);
+
+      const persistedAfterFailure = JSON.parse(fs.readFileSync(dbFile, 'utf-8'));
+      assert.ok(persistedAfterFailure[config.collection].some((item: any) => item.id === config.id),
+        `${config.action}: entity must remain persisted after failed commit`);
+      assert.equal(persistedAfterFailure.auditEvents.some((event: any) =>
+        event.action === config.action && event.entity_type === config.entityType && event.entity_id === String(config.id)
+      ), false, `${config.action}: failed delete must not persist an audit event`);
+
+      const liveList = await apiJson(config.listRoute, adminToken);
+      assert.ok(liveList.json.some((item: any) => item.id === config.id),
+        `${config.action}: in-memory state must roll back after failed commit`);
+
+      const committed = await apiJson(config.route, adminToken, { method: 'DELETE' });
+      assert.equal(committed.status, 204, `${config.action} should succeed after storage recovers`);
+      const persistedAfterSuccess = JSON.parse(fs.readFileSync(dbFile, 'utf-8'));
+      assert.equal(persistedAfterSuccess[config.collection].some((item: any) => item.id === config.id), false,
+        `${config.action}: successful delete must remove the entity`);
+      assert.equal(persistedAfterSuccess.auditEvents.some((event: any) =>
+        event.action === config.action && event.entity_type === config.entityType && event.entity_id === String(config.id)
+      ), true, `${config.action}: successful delete must persist its audit event`);
+    }
+
+    await verifyAtomicDelete({
+      route: `/api/v1/maintenance-requests/${deleteMaintenance.json.id}`,
+      listRoute: '/api/v1/maintenance-requests',
+      collection: 'maintenanceRequests',
+      id: deleteMaintenance.json.id,
+      entityType: 'maintenance_request',
+      action: 'maintenance.deleted'
+    });
+    await verifyAtomicDelete({
+      route: `/api/v1/assets/${withinQuotaAsset.json.id}`,
+      listRoute: '/api/v1/assets',
+      collection: 'assets',
+      id: withinQuotaAsset.json.id,
+      entityType: 'asset',
+      action: 'asset.deleted'
+    });
+    await verifyAtomicDelete({
+      route: `/api/v1/employees/${deleteEmployee.json.id}`,
+      listRoute: '/api/v1/employees',
+      collection: 'employees',
+      id: deleteEmployee.json.id,
+      entityType: 'employee',
+      action: 'employee.delete'
+    });
+    await verifyAtomicDelete({
+      route: `/api/v1/departments/${deleteDepartment.json.id}`,
+      listRoute: '/api/v1/departments',
+      collection: 'departments',
+      id: deleteDepartment.json.id,
+      entityType: 'department',
+      action: 'department.delete'
+    });
+    await verifyAtomicDelete({
+      route: `/api/v1/software-licenses/${deleteLicense.json.id}`,
+      listRoute: '/api/v1/software-licenses',
+      collection: 'softwareLicenses',
+      id: deleteLicense.json.id,
+      entityType: 'software_license',
+      action: 'software.deleted'
+    });
+    console.log('✓ 15. Strict DELETE IDs and atomic delete/audit rollback across all five resource types');
+
+    console.log('\nALL ECC INTEGRATION & SECURITY PARITY TESTS PASSED (15/15 SUITES)!');
   } catch (err) {
     console.error('TEST FAILURE:', err);
     if (stderrBuf) {
