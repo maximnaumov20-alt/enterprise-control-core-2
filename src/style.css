@@ -290,3 +290,8 @@
   }
 }
 
+
+/* ECC visual identity: restrained blue, quiet geometry, no decorative clutter. */
+.brand-mark{background:#416fe0 url('/assets/ecc-mark.svg') center/cover no-repeat;font-size:0;flex:0 0 38px}
+.login-shell{background:#f4f6fa url('/assets/ecc-wallpaper.svg') center/cover fixed no-repeat}
+.login-card{backdrop-filter:blur(8px);background:rgba(255,255,255,.94)}
