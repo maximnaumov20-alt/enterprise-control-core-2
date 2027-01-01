@@ -39,6 +39,7 @@ ECC — локальная корпоративная платформа адм�
 - [x] Активы, программные лицензии и заявки на обслуживание.
 - [x] CSV import/export с валидацией и защитой от spreadsheet formula injection; импорт активов использует строгий quote-aware parser, лимиты строк/полей, проверку заголовков и атомарную запись с audit events (PR #33).
 - [x] Базовые audit events.
+- [x] Массовое обновление активов и связанные audit events сохраняются одним атомарным snapshot; rollback при ошибке persistence покрыт HTTP regression test (PR #38).
 - [x] Атомарное удаление записей подразделений, сотрудников, активов, лицензий и заявок вместе с audit event; rollback проверен тестами при ошибке persistence (PR #35).
 - [x] React UI и role-aware controls.
 - [x] Базовый визуальный набор ECC: SVG brand mark, фоновый wallpaper для экрана входа и общий SVG symbol sprite для интерфейсных иконок (PR #36).
