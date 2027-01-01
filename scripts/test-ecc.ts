@@ -998,7 +998,37 @@ async function runTests() {
     assert.equal(assetAfterInvalidBulk.json.version, assetA.json.version);
     assert.equal(assetAfterInvalidBulk.json.assigned_to, null);
 
-    // Valid bulk update
+    // A durable-write failure must roll back every asset mutation and every bulk audit event.
+    const bulkDbFile = path.join(tmpDataDir, 'ecc_store.json');
+    const beforeFailedBulk = fs.readFileSync(bulkDbFile, 'utf-8');
+    fs.writeFileSync(path.join(tmpDataDir, 'fail-next-db-rename'), 'fail bulk commit', { flag: 'wx' });
+    const failedBulkCommit = await apiJson('/api/v1/assets/bulk', editorToken, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        asset_ids: [assetA.json.id, assetB.json.id],
+        versions: { [assetA.json.id]: assetA.json.version, [assetB.json.id]: assetB.json.version },
+        status: 'in_repair',
+        assigned_to: 'ИТ-служба'
+      })
+    });
+    assert.equal(failedBulkCommit.status, 500, 'Bulk update must report a failed durable commit.');
+    assert.equal(fs.readFileSync(bulkDbFile, 'utf-8'), beforeFailedBulk,
+      'Failed bulk update must leave the durable database snapshot unchanged.');
+    const bulkAfterFailureA = await apiJson(`/api/v1/assets/${assetA.json.id}`, editorToken);
+    const bulkAfterFailureB = await apiJson(`/api/v1/assets/${assetB.json.id}`, editorToken);
+    assert.equal(bulkAfterFailureA.json.status, 'active');
+    assert.equal(bulkAfterFailureB.json.status, 'active');
+    assert.equal(bulkAfterFailureA.json.version, assetA.json.version);
+    assert.equal(bulkAfterFailureB.json.version, assetB.json.version);
+    assert.equal(bulkAfterFailureA.json.assigned_to, null);
+    assert.equal(bulkAfterFailureB.json.assigned_to, null);
+    const bulkDbAfterFailure = JSON.parse(fs.readFileSync(bulkDbFile, 'utf-8'));
+    assert.equal(bulkDbAfterFailure.auditEvents.some((event: any) =>
+      event.action === 'asset.updated' && event.details?.source === 'bulk' &&
+      [assetA.json.id, assetB.json.id].includes(Number(event.entity_id))
+    ), false, 'Failed bulk update must not persist orphan audit events.');
+
+    // Valid bulk update also verifies that a retry succeeds after the storage failure.
     const bulkOk = await apiJson('/api/v1/assets/bulk', editorToken, {
       method: 'PATCH',
       body: JSON.stringify({
