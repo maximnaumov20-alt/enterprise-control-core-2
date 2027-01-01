@@ -1958,10 +1958,12 @@ app.patch('/api/v1/assets/bulk', authenticate, (req, res) => {
       asset.version += 1;
       asset.updated_at = new Date().toISOString();
       updatedCount += 1;
-      logAudit(user.organization_id, user.id, 'asset.updated', 'asset', asset.id, { changes, source: 'bulk' });
+      appendAuditEvent(user.organization_id, user.id, 'asset.updated', 'asset', asset.id, { changes, source: 'bulk' });
     }
   }
 
+  // Persist the entire bulk mutation and all audit events as one transaction-like snapshot.
+  // saveDb restores the last committed in-memory snapshot if the durable write fails.
   if (updatedCount > 0) {
     saveDb();
   }
